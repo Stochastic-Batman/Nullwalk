@@ -835,4 +835,85 @@
 	\end{enumerate}
 	This is why the final choice is made on generated text and not on $\rho$ and $\kappa$ alone.
 
+	\section{My scaling hypothesis: why should Nullwalk work for large models?}
+
+	One of my desires (when I started working on Nullwalk) was that the method should still pay off as models grow. So the ``scaling question'' is: as the model grows, how does the part the model reads compare to the whole class difference? Recall
+	$$\rho(A) = \frac{J^\star_A}{J^\star_{\mathrm{LEACE}}}$$
+	so
+	$$J^\star_{\mathrm{LEACE}} - J^\star_A = (1 - \rho(A)) J^\star_{\mathrm{LEACE}}$$
+	Nullwalk saves exactly the fraction $1 - \rho(A)$ of LEACE's cost, so any claim about scaling is a claim about $\rho$. But a readout with a single arbitrary row also has a small $\rho$, simply because it is small, so we need a reference point: what $\rho$ does a readout get that knows nothing about the model, and how badly does it leak? Many of these calculations are easiest when the cost-weighting matrix is the identity, so we first remove $M$ from the picture.
+
+	Earlier I claimed ``for general $M$, the same picture holds, with angles and lengths measured in $\langle \cdot, \cdot \rangle_M$'', and here is the proof. $M$ is symmetric positive definite, so it has a symmetric square root $M^{1/2}$ (same eigenvectors, square roots of the eigenvalues), whose inverse exists and is $M^{-1/2}$. For every vector $v$:
+	$$\| v \|_M^2 = v^\top M v = v^\top M^{1/2} M^{1/2} v = \| M^{1/2} v \|^2$$
+	so the $M$-geometry is ordinary geometry after multiplying by $M^{1/2}$. Move everything into
+	$$\tilde \delta = M^{1/2} \delta \text{ and } \tilde A = A M^{-1/2}$$
+	Since
+	$$A M^{-1} A^\top = (A M^{-1/2}) (A M^{-1/2})^\top = \tilde A \tilde A^\top$$
+	and $M^{-1/2} A^\top = \tilde A^\top$:
+	$$\begin{aligned}
+		M^{1/2} E_A M^{-1/2} = {} & M^{1/2} M^{-1} A^\top \\
+		& (A M^{-1} A^\top)^{-1} A M^{-1/2} \\
+		= {} & \tilde A^\top (\tilde A \tilde A^\top)^{-1} \tilde A = \tilde E
+	\end{aligned}$$
+	This is the $M = I$ formula applied to $\tilde A$. We already showed that this matrix is symmetric and idempotent, so it is the orthogonal projection onto $\mathrm{row}(\tilde A)$. Therefore
+	$$\| E_A \delta \|_M = \| M^{1/2} E_A \delta \| = \| \tilde E M^{1/2} \delta \| = \| \tilde E \tilde \delta \|$$
+	and with $\| \delta \|_M = \| \tilde \delta \|$, we get
+	$$\rho(A) = \frac{\| \tilde E \tilde \delta \|^2}{\| \tilde \delta \|^2}$$
+	so for any $M$, $\rho$ is $\cos^2$ of the ordinary angle between $\tilde \delta$ and the subspace $\mathrm{row}(\tilde A)$, and whatever we prove about orthogonal projections now holds for every $M$.
+
+	A readout that knows nothing? Let $\Gamma \in \R^{k \times d}$ have independent standard normal entries. Define the random readout
+	$$A_{\mathrm{rand}} = \Gamma M^{1/2}$$
+	which is chosen so that in the new coordinates $\tilde A_{\mathrm{rand}} = \Gamma$. For $k \le d$, $\Gamma$ has full row rank with probability $1$, so the closed form applies. Let $O \in \R^{d \times d}$ be any orthogonal matrix. Each row of $\Gamma$ is a vector $\gamma \sim \mathcal{N}(0, I)$, and $O \gamma \sim \mathcal{N}(0, O O^\top) = \mathcal{N}(0, I)$. The rows are independent, so $\Gamma O^\top$ has the same distribution as $\Gamma$. The rows of $\Gamma O^\top$ are $(O \gamma_i)^\top$, so
+	$$\mathrm{row}(\Gamma O^\top) = O \mathrm{row}(\Gamma)$$
+	so we have rotation invariance.
+
+	Let $Q$ be the orthogonal projection onto $\mathrm{row}(\Gamma)$. What fraction of a fixed vector does $Q$ catch on average? The projection onto the rotated subspace $O \mathrm{row}(\Gamma)$ is $O Q O^\top$: it is symmetric,
+	$$(O Q O^\top)^2 = O Q O^\top O Q O^\top = O Q^2 O^\top = O Q O^\top$$
+	and its range is $O \mathrm{range}(Q)$. The rotated subspace has the same distribution as the original, so $O Q O^\top$ has the same distribution as $Q$. Taking expectations, $C := \mathbb{E}[Q]$ satisfies
+	$$O C O^\top = C \text{ for every orthogonal } O$$
+	I think we can reduce the ``space of possible $C$'' by these choices of $O$:
+	\begin{itemize}
+		\item Let $O$ swap coordinates $a$ and $b$ (a permutation matrix, which is orthogonal). Then $(O C O^\top)_{aa} = C_{bb}$, so $C_{aa} = C_{bb}$, and all diagonal entries are equal.
+		\item Also, let $O$ be the identity with a $-1$ at position $a$. Then $(O C O^\top)_{ab} = - C_{ab}$ for $b \ne a$, so $C_{ab} = - C_{ab}$, and every off-diagonal entry is $0$.
+	\end{itemize}
+	So $C = c I$. A projection onto a $k$-dimensional subspace has eigenvalue $1$ exactly $k$ times and $0$ otherwise, so $\mathrm{tr}(Q) = k$. The trace is linear, so
+	$$d c = \mathrm{tr}(C) = \mathbb{E}[\mathrm{tr}(Q)] = k$$
+	and
+	$$\mathbb{E}[Q] = \frac{k}{d} I$$
+	$Q$ is symmetric and idempotent, so $Q^\top Q = Q$. For any fixed $v$:
+	$$\mathbb{E} \left[ \| Q v \|^2 \right] = \mathbb{E}[v^\top Q v] = v^\top \mathbb{E}[Q] v = \frac{k}{d} \| v \|^2$$
+	With $v = \tilde \delta$:
+	$$\mathbb{E}[\rho(A_{\mathrm{rand}})] = \frac{k}{d}$$
+	A random $k$-dimensional subspace catches, on average, $\frac{k}{d}$ of the squared length of any fixed vector, because no direction is preferred.
+
+	And how much does a random readout leak? Recall
+	$$\kappa(A) = \frac{\| G P^\star_A \delta \|^2}{\| G \delta \|^2} \text{ with } P^\star_A \delta = (I - E_A) \delta$$
+	In the new coordinates, $I - E_A = M^{-1/2} (I - \tilde E) M^{1/2}$, so for the random readout
+	$$P^\star \delta = M^{-1/2} (I - Q) \tilde \delta$$
+	and $\mathbb{E}[Q] = \frac{k}{d} I$ gives
+	$$\begin{aligned}
+		\mathbb{E}[G P^\star \delta] & = G M^{-1/2} \left( 1 - \frac{k}{d} \right) M^{1/2} \delta \\
+		& = \left( 1 - \frac{k}{d} \right) G \delta
+	\end{aligned}$$
+	To turn this into a statement about $\kappa$, we need squared lengths, not means. For any random vector $X$, expand $\| (X - \mathbb{E}[X]) + \mathbb{E}[X] \|^2$. The cross term is $2 \mathbb{E}[X - \mathbb{E}[X]]^\top \mathbb{E}[X] = 0$, so
+	$$\begin{aligned}
+		\mathbb{E} \left[ \| X \|^2 \right] & = \| \mathbb{E}[X] \|^2 + \mathbb{E} \left[ \| X - \mathbb{E}[X] \|^2 \right] \\
+		& \ge \| \mathbb{E}[X] \|^2
+	\end{aligned}$$
+	Recall $X = G P^\star \delta$, and dividing by $\| G \delta \|^2 > 0$:
+	$$\mathbb{E}[\kappa(A_{\mathrm{rand}})] \ge \left( 1 - \frac{k}{d} \right)^2$$
+	So when $k \ll d$, a random readout is cheap, but leaks almost everything the gradients see. So for LEACE, $\rho = 1$ and $\kappa = 0$, and for a random readout of rank $k$, $\rho = \frac{k}{d}$ on average and $\mathbb{E}[\kappa] \ge \left( 1 - \frac{k}{d} \right)^2$. A readout taken from the model is only worth something if it beats both: leakage close to LEACE's, at a cost well below LEACE's. The ratio $\frac{\rho(A)}{k / d}$ tells us how much more of the class difference the readout catches than chance.
+
+	Now I can state the scaling hypothesis more precisely. For a fixed leakage tolerance $\varepsilon$, and for a model with residual width $d$:
+	\begin{enumerate}
+		\item $k(d, \varepsilon)$ is the smallest readout dimension (number of singular vectors kept, or number of J-lens tokens) with $\kappa \le \varepsilon$ on the validation split;
+		\item $\rho(d, \varepsilon)$ is the cost ratio of that readout.
+	\end{enumerate}
+
+	\textbf{Hypothesis.}
+	\begin{enumerate}
+		\item $\frac{k(d, \varepsilon)}{d}$ decreases along the model size: the number of directions the refusal decision reads grows much more slowly than the width.
+		\item $\rho(d, \varepsilon)$ decreases with model size: larger models carry a larger share of the class difference in directions their refusal decision does not read, so Nullwalk saves more.
+	\end{enumerate}
+
 \end{document}
