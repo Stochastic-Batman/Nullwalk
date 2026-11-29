@@ -645,4 +645,194 @@
 		\item The forward ``hook'' must apply the edit exactly once per layer and position. A stray double application would put back the visible class difference.
 	\end{enumerate}
 
+	\section{Construction of $A$}
+
+	Previously, we assumed $A$ was given, but how do we construct $A$? $A$ should contain the directions that the model's later computation reads when it decides whether to refuse. The model decides through its next-token logits $o$, and the refusal metric is
+	$$s(o) = \log \sum_{t \in R} e^{o_t} - \log \sum_{t \in \mathcal{V} \setminus R} e^{o_t}$$
+	where $\mathcal{V}$ is the set of all tokens the model can output (the vocabulary), and $R \subseteq \mathcal{V}$ is the refusal set from ``Refusal in Language Models Is Mediated by a Single Direction'' (Arditi et al., 2024), which I will refer to as the refusal paper from now on. This is a (presumably) small set of tokens the model typically starts a refusal with. As I remember from the refusal paper, for Qwen chat models these were the tokens that begin ``I'm sorry'' and ``As an AI''. Again from the refusal paper, we have the refusal probability
+	$$\pi_R = \sum_{t \in R} p_t$$
+	(the probability that the answer starts like a refusal).
+
+	Also from the refusal paper, we have the refusal metric, the log-odds of refusing:
+	$$s(o) = \log \frac{\pi_R}{1 - \pi_R}$$
+	Write $Z = \sum_{t \in \mathcal{V}} e^{o_t}$. Then
+	$$\pi_R = \frac{1}{Z} \sum_{t \in R} e^{o_t} \text{ and } 1 - \pi_R = \frac{1}{Z} \sum_{t \in \mathcal{V} \setminus R} e^{o_t}$$
+	but $Z$ cancels in the ratio, so
+	$$s(o) = \log \sum_{t \in R} e^{o_t} - \log \sum_{t \in \mathcal{V} \setminus R} e^{o_t}$$
+	which is easier to differentiate. $s(o) > 0$ means the model is more likely to refuse.
+
+	I just realized I have not defined what $o$ is, so let me build up to that. A prompt has $T$ tokens at positions $\tau \in \{1, \dots, T\}$, and the model has layers $1, \dots, L$. $h^{(\ell)}_\tau \in \R^d$ is the residual stream at position $\tau$ after layer $\ell$. The last position $T$ is where the model predicts the first token of its answer, so that is where it decides whether to refuse. We edit at one layer $\ell$ and the last position: $x = h^{(\ell)}_T$. $x_i$ is this activation on training prompt $i \in \{1, \dots, n\}$, and $z_i$ is its label. $W_U \in \R^{|\mathcal{V}| \times d}$ is the unembedding matrix. Its row $u_t^\top$ is the unembedding vector of token $t$. The logits at the last position are
+	$$o = W_U \mathrm{norm} \left( h^{(L)}_T \right) \in \R^{|\mathcal{V}|}$$
+	where $\mathrm{norm}$ is the final RMSNorm. The next-token probabilities are
+	$$p_t = \frac{e^{o_t}}{\sum_{t' \in \mathcal{V}} e^{o_{t'}}}$$
+	For prompt $i$, keep the whole forward pass fixed, except that $h^{(\ell)}_T$ is set to $x$. Run layers $\ell + 1, \dots, L$ and return the logits $o$. Call this map $f^{(i)}_\ell : \R^d \to \R^{|\mathcal{V}|}$. Attention is causal, so changing position $T$ never changes positions $1, \dots, T - 1$, and $f^{(i)}_\ell$ is well defined. It depends on $i$ through those earlier positions.
+	$$m_i = s \circ f^{(i)}_\ell : \R^d \to \R$$
+	is the refusal metric as a function of the edited activation. Its gradient $g_i = \nabla m_i(x_i) \in \R^d$ costs one backward pass. As far as refusal goes, $m_i$ is what the later layers read from $x$.
+
+	The Nullwalk constraint involves only class means of the linear map $A r(x)$, so it can only control linear readouts. $m_i$ is not linear, so we look at it to first order.
+
+	I will start with the simplest case. Pretend all prompts share one function $m$, and look at it near one point $x_0$, for example $\mu$. Let $g = \nabla m(x_0)$. The first-order Taylor approximation is
+	$$\tilde m(x) = m(x_0) + g^\top (x - x_0)$$
+	What does the edit do to the class means of $\tilde m(x)$?
+	$$\tilde m(r(x)) = \underbrace{m(x_0) - g^\top x_0}_{\text{constant}} + g^\top r(x)$$
+	so
+	$$\begin{aligned}
+		\mathrm{Cov}(\tilde m(r(x)), z) & = g^\top \mathrm{Cov}(P x + b, z) \\
+		& = g^\top P \mathrm{Cov}(x, z) \\
+		& = p (1 - p) g^\top P \delta
+	\end{aligned}$$
+	For any scalar random variable $y$, the same computation we did for $x$ gives
+	$$\mathrm{Cov}(y, z) = \underbrace{p (1 - p)}_{> 0} \left( \mathbb{E}[y \mid z = 1] - \mathbb{E}[y \mid z = 0] \right)$$
+	This covariance is $0$ exactly when both classes have the same mean linearized refusal metric after the edit. It is also zero exactly when $g^\top P \delta = 0$. That is the Nullwalk constraint with $A = g^\top$: one row, which has full row rank whenever $g \ne 0$.
+
+	So Nullwalk with a single gradient as the readout means: after the edit, harmful and harmless prompts have, on average and to first order, the same refusal metric.
+
+	How much does this save compared to LEACE?
+	$$\rho(A) = \frac{\| E_A \delta \|_M^2}{\| \delta \|_M^2}$$
+	For $A = g^\top$, $A M^{-1} A^\top = g^\top M^{-1} g$ is a scalar, and it is positive: $M^{-1}$ is positive definite (its eigenvalues are the reciprocals of the positive eigenvalues of $M$) and $g \ne 0$. So we can divide by it:
+	$$E_A = \frac{M^{-1} g g^\top}{g^\top M^{-1} g}$$
+	$$E_A \delta = \frac{g^\top \delta}{g^\top M^{-1} g} M^{-1} g$$
+	$$\begin{aligned}
+		\| E_A \delta \|_M^2 & = \frac{(g^\top \delta)^2}{(g^\top M^{-1} g)^2} g^\top M^{-1} M M^{-1} g \\
+		& = \frac{(g^\top \delta)^2}{g^\top M^{-1} g}
+	\end{aligned}$$
+	and
+	$$\rho(g^\top) = \frac{(g^\top \delta)^2}{(g^\top M^{-1} g) \| \delta \|_M^2}$$
+	With $M = I$:
+	$$\rho(g^\top) = \frac{(g^\top \delta)^2}{\| g \|^2 \| \delta \|^2} = \cos^2 \angle(g, \delta)$$
+	where $\angle(g, \delta)$ is the angle between $g$ and $\delta$. The refusal metric responds only to the component of $\delta$ along $g$, measured in the geometry of $M$. If harmful and harmless activations differ mostly in directions that don't move the refusal metric, $\rho$ is tiny and Nullwalk is much cheaper than LEACE.
+
+	But this is first order around one point, for one function, and of course it is much more realistic that every prompt has its own $m_i$ and its own gradient $g_i$.
+
+	\subsection{Many prompts}
+
+	Require that the leftover is invisible to every training prompt's own linearized metric:
+	$$g_i^\top P \delta = 0 \text{ for all } i \iff G P \delta = 0 \iff P \delta \in \ker(G)$$
+	where
+	$$G = \begin{pmatrix} g_1^\top \\ g_2^\top \\ \vdots \\ g_n^\top \end{pmatrix} \in \R^{n \times d}$$
+	$A = G$ is the natural readout. But our closed form needs full row rank, and $G$ has $n$ rows that may be linearly dependent. When $n > d$, they are certainly dependent. To fix this, we need the singular value decomposition (SVD):
+	$$G = U S V^\top$$
+	where $U \in \R^{n \times n}$ and $V \in \R^{d \times d}$ are orthogonal, the columns $v_1, \dots, v_d$ of $V$ are the right singular vectors, and $S \in \R^{n \times d}$ is zero except for $S_{qq} = \sigma_q$, with $\sigma_1 \ge \sigma_2 \ge \dots \ge 0$ (we set $\sigma_q = 0$ for $q > \min(n, d)$). $r = \mathrm{rank}(G)$ is the number of nonzero $\sigma_q$. Let
+	$$V_k = (v_1, \dots, v_k) \in \R^{d \times k}$$
+	hold the first $k$ columns of $V$.
+
+	How strongly do the gradients respond to a direction $v$? An orthogonal $U$ preserves lengths, since $\| U y \|^2 = y^\top U^\top U y = \| y \|^2$, so $\| G v \| = \| S V^\top v \|$. The vector $V^\top v$ has coordinates $v_q^\top v$, and $S$ multiplies coordinate $q$ by $\sigma_q$, so for every $v \in \R^d$:
+	$$\| G v \|^2 = \sum_{i = 1}^n (g_i^\top v)^2 = \sum_{q = 1}^d \sigma_q^2 (v_q^\top v)^2$$
+	The gradients respond to direction $v_q$ with strength $\sigma_q$, so the singular vectors are the read directions, sorted by importance.
+
+	By this identity, $G v = 0$ exactly when $\sigma_q v_q^\top v = 0$ for every $q$. That is the same as $v_q^\top v = 0$ for $q \le r$, that is, $V_r^\top v = 0$. So
+	$$\ker(G) = \ker(V_r^\top)$$
+	The rows of $V_r^\top$ are orthonormal, so $V_r^\top$ has full row rank $r$. Since the cost does not depend on $A$, and $\mathcal{F}(A)$ depends only on $\ker(A)$, readouts with the same kernel define the same problem. So $A = V_r^\top$ solves exactly the ``$A = G$'' problem, and the closed form applies.
+
+	But keeping all directions is a bad idea, as $r \le \min(n, d)$, and if the gradients span $\R^d$, then $r = d$ and $\ker(V_d^\top) = \{0\}$, which is LEACE. So I propose truncation: take $A = V_k^\top$ with $k < r$. If $V_r^\top v = 0$, then $V_k^\top v = 0$, so $\ker(V_r^\top) \subseteq \ker(V_k^\top)$. As proven already, a readout with a larger kernel has a larger feasible set, so its optimal cost is at most as large:
+	$$J^\star_{V_k^\top} \le J^\star_{V_r^\top}$$
+
+	But what do we give up? Take any $v \in \ker(V_k^\top)$. Then $v_q^\top v = 0$ for $q \le k$, and $\sigma_q \le \sigma_{k + 1}$ for $q > k$. $V$ is orthogonal, so
+	$$\sum_q (v_q^\top v)^2 = \| V^\top v \|^2 = \| v \|^2$$
+	so
+	$$\begin{aligned}
+		\| G v \|^2 & = \sum_{q > k} \sigma_q^2 (v_q^\top v)^2 \\
+		& \le \sigma_{k + 1}^2 \sum_{q > k} (v_q^\top v)^2 \\
+		& \le \sigma_{k + 1}^2 \| v \|^2
+	\end{aligned}$$
+	The leftover $P^\star \delta$ lies in $\ker(V_k^\top)$, so
+	$$\frac{1}{n} \sum_{i = 1}^n (g_i^\top P^\star \delta)^2 \le \frac{\sigma_{k + 1}^2}{n} \| P^\star \delta \|^2$$
+	$g_i^\top P^\star \delta$ is the first-order change in prompt $i$'s refusal metric caused by the leftover class difference. So once the spectrum has dropped at $k + 1$, the leftover is nearly invisible to every prompt's gradient.
+
+	But the gradient readout has weaknesses. It depends on the samples (prompts), and its directions have no names. I think there is a way to build $A$ from fixed directions that mean ``push token $t$'', and it comes from ``Verbalizable Representations Form a Global Workspace in Language Models'' (Gurnee et al., 2026). I am referring to the J-lens, which I really liked! The paper replaces all layers after $\ell$ by their average Jacobian, the matrix of partial derivatives of the final residual stream with respect to layer $\ell$, averaged over token positions and a text corpus. It then reads the result through the model's own unembedding.
+
+	We use the same construction restricted to the last position of our prompts, because that is where we edit:
+	$$\mathcal{J}_\ell = \mathbb{E} \left[ \frac{\partial h^{(L)}_T}{\partial h^{(\ell)}_T} \right] \in \R^{d \times d}$$
+	where the expectation is over the training prompts. Whether the paper's version, averaged over all token positions, or our restricted one works better as a readout is an empirical question. For a token $t$, let $e_t \in \R^{|\mathcal{V}|}$ be the $t$-th standard basis vector, and define
+	$$j_t = (W_U \mathcal{J}_\ell)^\top e_t = \mathcal{J}_\ell^\top u_t \in \R^d$$
+	$j_t^\top v = u_t^\top \mathcal{J}_\ell v$ is, ignoring the final norm, on average and to first order, how much the logit $o_t$ changes when $x$ moves by $v$. So $j_t$ is the direction at layer $\ell$ that pushes token $t$.
+
+	For $t \in R$, only the first log-sum in $s$ contains $o_t$:
+	$$\frac{\partial s}{\partial o_t} = \frac{e^{o_t}}{\sum_{t' \in R} e^{o_{t'}}}$$
+	Dividing by $\sum_{t \in \mathcal{V}} e^{o_t}$ (and doing the same for $t \notin R$):
+	$$\frac{\partial s}{\partial o_t} = \begin{cases} \frac{p_t}{\pi_R} & t \in R \\ - \frac{p_t}{1 - \pi_R} & t \notin R \end{cases}$$
+	and
+	$$\sum_{t \in R} \frac{p_t}{\pi_R} = \frac{\pi_R}{\pi_R} = 1 = \frac{1 - \pi_R}{1 - \pi_R} = \sum_{t \notin R} \frac{p_t}{1 - \pi_R}$$
+
+	The gradient in J-lens coordinates, by the chain rule:
+	$$g = \left( \frac{\partial o}{\partial x} \right)^\top \nabla_o s \text{ with } \frac{\partial o}{\partial x} = W_U \frac{\partial \mathrm{norm}}{\partial h^{(L)}_T} \frac{\partial h^{(L)}_T}{\partial x}$$
+	For computation, I will make two approximations:
+	\begin{enumerate}
+		\item drop the Jacobian of the final norm;
+		\item replace the per-prompt Jacobian $\frac{\partial h^{(L)}_T}{\partial x}$ by its average $\mathcal{J}_\ell$.
+	\end{enumerate}
+	Then $\frac{\partial o}{\partial x} \approx W_U \mathcal{J}_\ell$, and I write $\hat g$ for the resulting approximation of $g$:
+	$$\begin{aligned}
+		\hat g & = \sum_{t \in \mathcal{V}} \frac{\partial s}{\partial o_t} (W_U \mathcal{J}_\ell)^\top e_t \\
+		& = \sum_{t \in R} \frac{p_t}{\pi_R} j_t - \sum_{t \notin R} \frac{p_t}{1 - \pi_R} j_t
+	\end{aligned}$$
+	Only $p_t$ depends on the prompt, while the $j_t$ are the same for all prompts, and the span of a fixed set of $j_t$ can serve as a prompt-independent readout.
+
+	But which tokens? I will go with the top competing (non-refusal) tokens with the highest probability as a first answer token, $C \subseteq \mathcal{V} \setminus R$. Let $\mathcal{T} = C \cup R$, and let $\hat g_{\mathcal{T}}$ be $\hat g$ restricted to $\mathcal{T}$. Then
+	$$\begin{aligned}
+		\| \hat g - \hat g_{\mathcal{T}} \| & = \left\| \sum_{t \notin \mathcal{T}} \frac{p_t}{1 - \pi_R} j_t \right\| \\
+		& \le \sum_{t \notin \mathcal{T}} \frac{p_t}{1 - \pi_R} \| j_t \| \\
+		& \le \max_{t \notin \mathcal{T}} \| j_t \| \left( 1 - \sum_{t \in C} \frac{p_t}{1 - \pi_R} \right)
+	\end{aligned}$$
+	Now let $A$ have rows $j_t^\top$ for $t \in \mathcal{T}$. Then $\hat g_{\mathcal{T}} = A^\top c$ for some coefficient vector $c$, and the leftover satisfies $A P^\star \delta = 0$, so $\hat g_{\mathcal{T}}^\top P^\star \delta = c^\top A P^\star \delta = 0$, and
+	$$\begin{aligned}
+		| \hat g^\top P^\star \delta | & = | (\hat g - \hat g_{\mathcal{T}})^\top P^\star \delta | \\
+		& \le \| \hat g - \hat g_{\mathcal{T}} \| \| P^\star \delta \|
+	\end{aligned}$$
+
+	Why not use every token? $W_U \mathcal{J}_\ell$ has $|\mathcal{V}| \gg d$ rows, so unless it is rank-deficient (there is no reason to expect that), its rank is $d$ and $\ker(W_U \mathcal{J}_\ell) = \{0\}$, which gives LEACE again, so we take only $|\mathcal{T}| = k \ll d$ rows.
+
+	If the $j_t$ for $t \in \mathcal{T}$ are linearly dependent, $A M^{-1} A^\top$ is singular and the closed form breaks. Nearly dependent rows make it ill-conditioned. In that case, replace $A$ by a matrix whose rows are an orthonormal basis of $\mathrm{row}(A)$, for example from an SVD. $\ker(A) = \mathrm{row}(A)^\perp$, and the row space doesn't change, so the problem doesn't change either.
+
+	At the level of the closed form, any change of basis of the rows leaves the edit unchanged. Let $B \in \R^{k \times k}$ be invertible and $N = A M^{-1} A^\top$. Then
+	$$\left( B (A M^{-1} A^\top) B^\top \right)^{-1} = B^{-\top} (A M^{-1} A^\top)^{-1} B^{-1}$$
+	so
+	$$\begin{aligned}
+		E_{B A} & = M^{-1} A^\top B^\top \left( B (A M^{-1} A^\top) B^\top \right)^{-1} B A \\
+		& = M^{-1} A^\top B^\top B^{-\top} N^{-1} B^{-1} B A \\
+		& = M^{-1} A^\top N^{-1} A = E_A
+	\end{aligned}$$
+	The Nullwalk edit depends on $A$ only through $E_A$, so it is identical.
+
+	The cost of computing the readout: the transpose and the expectation are both linear, so (with $u_t$ fixed)
+	$$j_t = \mathbb{E} \left[ \left( \frac{\partial h^{(L)}_T}{\partial h^{(\ell)}_T} \right)^\top u_t \right]$$
+	The vector inside the expectation is the gradient of the scalar $u_t^\top h^{(L)}_T$ with respect to $x$, which takes one backward pass. So the readout costs $n |\mathcal{T}|$ backward passes, and we never form a $d \times d$ Jacobian!
+
+	\subsection{Comparison of readouts}
+
+	We have $V_k^\top$ from the gradient SVD, and the J-lens rows for $t \in \mathcal{T}$. Generating and judging completions is expensive, so we want two cheap numbers per readout. The first number is the cost ratio $\rho(A)$, where lower means a cheaper edit, and then we have the leakage, the share of the first-order effect of the class difference on the refusal metric that survives the edit:
+	$$\kappa(A) = \frac{\| G P^\star_A \delta \|^2}{\| G \delta \|^2} = \frac{\sum_i (g_i^\top P^\star_A \delta)^2}{\sum_i (g_i^\top \delta)^2}$$
+	Here $P^\star_A$ is the Nullwalk solution for readout $A$, and we assume $G \delta \ne 0$ (otherwise there is no class difference to erase).
+
+	If $\ker(A) \subseteq \ker(G)$, then $P^\star_A \delta \in \ker(A) \subseteq \ker(G)$, so $G P^\star_A \delta = 0$ and $\kappa(A) = 0$, so there is no leakage for $A = V_r^\top$ and LEACE.
+
+	Leakage of the truncated SVD? The leftover lies in $\ker(V_k^\top)$, so the bound from truncation is
+	$$\kappa(V_k^\top) \le \frac{\sigma_{k + 1}^2 \| P^\star \delta \|^2}{\| G \delta \|^2}$$
+	With $M = I$, $P^\star \delta = (I - E_A) \delta$ is an orthogonal projection of $\delta$, so $\| P^\star \delta \| \le \| \delta \|$, and the bound becomes
+	$$\kappa(V_k^\top) \le \frac{\sigma_{k + 1}^2 \| \delta \|^2}{\| G \delta \|^2}$$
+
+	But a readout unrelated to the gradients can make things worse. Here is an example: $d = 2$, $M = I$, $\delta = (1, 1)^\top$, $G = \begin{pmatrix} 1 & - 0.9 \end{pmatrix}$ and $A = \begin{pmatrix} 1 & 0 \end{pmatrix}$, so we get $G \delta = 0.1$,
+	$$P^\star \delta = (I - E_A) \delta = \begin{pmatrix} 0 \\ 1 \end{pmatrix}$$
+	$G P^\star \delta = - 0.9$ and
+	$$\kappa(A) = \frac{0.81}{0.01} = 81$$
+	So the leakage is not bounded by $1$, and the edit removed the part of $\delta$ that cancelled in $G \delta$ and left the part the gradient responds to, so this is why $A$ has to come from the model.
+
+	What can adding more rows do? Suppose $\mathrm{row}(A) \subseteq \mathrm{row}(A')$. Since $\ker = \mathrm{row}^\perp$, $\ker(A') \subseteq \ker(A)$, so the readout with the larger kernel is at most as expensive: $J^\star_A \le J^\star_{A'}$. Dividing by $J^\star_{\mathrm{LEACE}} > 0$:
+	$$\rho(A) \le \rho(A')$$
+	For $V_k^\top$, $\rho$ thus never decreases as $k$ grows, while the leakage bound $\sigma_{k + 1}^2$ never increases. The leakage itself need not be monotone, because $P^\star \delta$ changes direction with $k$. So we are looking for the smallest readout with small leakage.
+
+	But how do we choose? Both $\rho$ and $\kappa$ are first-order, as the gradients are taken at unedited activations. The real test is the generated text, so:
+	\begin{enumerate}
+		\item fit the readout and $(P^\star, b^\star)$ on the training split;
+		\item choose $\ell$, $k$ and $\mathcal{T}$ on the validation split, using $\rho$, $\kappa$ and the refusal rate as judged by a judge model (I will use WildGuard);
+		\item use the test split once.
+	\end{enumerate}
+
+	Everything in this section relies on two approximations, which are the limitations of the construction:
+	\begin{enumerate}
+		\item Everything is first order around the unedited activations: the Nullwalk constraint only controls linear readouts, so the refusal metric is replaced by its linearization, and the gradients, $\rho$ and $\kappa$ are all computed at unedited activations. If the edit moves activations far, higher-order terms of $m_i$ can matter.
+		\item The J-lens readout additionally drops the Jacobian of the final norm and replaces each prompt's Jacobian $\frac{\partial h^{(L)}_T}{\partial x}$ by the average $\mathcal{J}_\ell$, so $\hat g$ is only an approximation of the true gradient $g$, and the bound on $| \hat g^\top P^\star \delta |$ says nothing about the error $g - \hat g$.
+	\end{enumerate}
+	This is why the final choice is made on generated text and not on $\rho$ and $\kappa$ alone.
+
 \end{document}
