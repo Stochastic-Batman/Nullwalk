@@ -544,6 +544,23 @@
 	$$\rho(A) := \frac{J^\star_A}{J^\star_{\mathrm{LEACE}}} = \frac{\| E_A \delta \|_M^2}{\| \delta \|_M^2}$$
 	The common denominator $w^\top \delta$ decides how expensive both edits are, but not how much Nullwalk saves relative to LEACE.
 
+	So far I assumed that $\mathrm{Cov}(x)$ is invertible, but in practice it can be singular (for example, with fewer samples than dimensions). What changes? Define $w := \mathrm{Cov}(x)^\dagger \delta$ instead. We showed that $\delta \in \mathrm{range}(\mathrm{Cov}(x))$, and
+	$$\mathrm{Cov}(x)^\dagger \mathrm{Cov}(x) = Q \mathrm{diag}(\mathbf{1}_{\lambda_i > 0}) Q^\top = \Pi$$
+	is the orthogonal projection onto it. $\mathrm{Cov}(x)^\dagger$ and $\Pi$ are symmetric, so
+	$$w^\top \mathrm{Cov}(x) = \delta^\top \mathrm{Cov}(x)^\dagger \mathrm{Cov}(x) = (\Pi \delta)^\top = \delta^\top$$
+	which is the only property of $w$ the stationarity condition needs. Using $M E_A = A^\top (A M^{-1} A^\top)^{-1} A$:
+	$$\begin{aligned}
+		M D^\star \mathrm{Cov}(x) & = - \frac{M E_A \delta \delta^\top}{w^\top \delta} \\
+		& = A^\top \left( - \frac{(A M^{-1} A^\top)^{-1} A \delta}{w^\top \delta} \right) \delta^\top
+	\end{aligned}$$
+	so $M D^\star \mathrm{Cov}(x) \in \mathcal{K}^\perp$ as before. $w^\top \delta > 0$ still holds:
+	$$w^\top \delta = \delta^\top \mathrm{Cov}(x)^\dagger \delta = \sum_{\lambda_i > 0} \frac{(q_i^\top \delta)^2}{\lambda_i} > 0$$
+	where $q_i$ are the columns of $Q$, because $\delta \in \mathrm{range}(\mathrm{Cov}(x))$ and $\delta \ne 0$ mean that $q_i^\top \delta \ne 0$ for some $i$ with $\lambda_i > 0$. So $D^\star$ is feasible, and $f(D^\star + H) = f(D^\star) + f(H) \ge f(D^\star)$ for every $H \in \mathcal{K}$, exactly as before: $D^\star$ is a minimizer. The cost is also unchanged, since $\mathrm{Cov}(x)^\dagger \mathrm{Cov}(x) \mathrm{Cov}(x)^\dagger = \mathrm{Cov}(x)^\dagger$ gives
+	$$\mathrm{tr} \left( w w^\top \mathrm{Cov}(x) \right) = \delta^\top \mathrm{Cov}(x)^\dagger \delta = w^\top \delta$$
+	Only uniqueness changes: $f(H) = 0$ forces $H \mathrm{Cov}(x)^{1/2} = 0$, so $H$ is zero on $\mathrm{range}(\mathrm{Cov}(x))$, but it can be anything on $\ker(\mathrm{Cov}(x))$. For $v \in \ker(\mathrm{Cov}(x))$,
+	$$\mathrm{Var}(v^\top x) = v^\top \mathrm{Cov}(x) v = 0$$
+	so $v^\top (x - \mu) = 0$ almost surely, that is, $x - \mu \in \mathrm{range}(\mathrm{Cov}(x))$ almost surely. Every optimal edit has $b = - D \mu$, so $r(x) = x + D (x - \mu)$, and all optimal edits agree on every activation: the edit is unique on the data.
+
 	I'd like to find bounds. What does the edit do to the class difference?
 	$$\begin{aligned}
 		P^\star \delta & = \delta - E_A \delta \frac{w^\top \delta}{w^\top \delta} \\
@@ -668,6 +685,10 @@
 	For prompt $i$, keep the whole forward pass fixed, except that $h^{(\ell)}_T$ is set to $x$. Run layers $\ell + 1, \dots, L$ and return the logits $o$. Call this map $f^{(i)}_\ell : \R^d \to \R^{|\mathcal{V}|}$. Attention is causal, so changing position $T$ never changes positions $1, \dots, T - 1$, and $f^{(i)}_\ell$ is well defined. It depends on $i$ through those earlier positions.
 	$$m_i = s \circ f^{(i)}_\ell : \R^d \to \R$$
 	is the refusal metric as a function of the edited activation. Its gradient $g_i = \nabla m_i(x_i) \in \R^d$ costs one backward pass. As far as refusal goes, $m_i$ is what the later layers read from $x$.
+
+	In the experiments, I do not use only the last position: statistics and gradients are pooled over the post-instruction positions $\mathcal{I}$ (the chat-template tokens after the instruction, as defined in the refusal paper), which gives more samples. Nothing in the previous sections depends on which distribution $x$ comes from, so every result holds with $x = h^{(\ell)}_\tau$ for $\tau \in \mathcal{I}$, with one sample per prompt and position. For position $\tau$, $f^{(i)}_{\ell, \tau}$ sets $h^{(\ell)}_\tau = x$, runs layers $\ell + 1, \dots, L$ and still returns the logits $o$ at the last position $T$ (positions before $\tau$ are unchanged, because attention is causal). Then $m_{i, \tau} = s \circ f^{(i)}_{\ell, \tau}$ and $g_{i, \tau} = \nabla m_{i, \tau}(x_{i, \tau})$, and one backward pass per prompt gives all of them. Wherever I write $g_i$ below, it stands for $g_{i, \tau}$, with $i$ running over all pairs $(i, \tau)$ and $n$ being the number of pairs. The fitted edit is applied at every position of layer $\ell$ (the refusal paper also applies its ablation at every position), so to first order the refusal metric of prompt $i$ changes by
+	$$\sum_\tau g_{i, \tau}^\top \Delta_\tau$$
+	where $\Delta_\tau$ is the change at position $\tau$. For $\tau \in \mathcal{I}$, each term is what the readout controls. Positions outside $\mathcal{I}$ are edited too, but they are not in the statistics, which is an additional assumption.
 
 	The Nullwalk constraint involves only class means of the linear map $A r(x)$, so it can only control linear readouts. $m_i$ is not linear, so we look at it to first order.
 
@@ -831,7 +852,7 @@
 	Everything in this section relies on two approximations, which are the limitations of the construction:
 	\begin{enumerate}
 		\item Everything is first order around the unedited activations: the Nullwalk constraint only controls linear readouts, so the refusal metric is replaced by its linearization, and the gradients, $\rho$ and $\kappa$ are all computed at unedited activations. If the edit moves activations far, higher-order terms of $m_i$ can matter.
-		\item The J-lens readout additionally drops the Jacobian of the final norm and replaces each prompt's Jacobian $\frac{\partial h^{(L)}_T}{\partial x}$ by the average $\mathcal{J}_\ell$, so $\hat g$ is only an approximation of the true gradient $g$, and the bound on $| \hat g^\top P^\star \delta |$ says nothing about the error $g - \hat g$.
+		\item The J-lens readout additionally drops the Jacobian of the final norm and replaces each prompt's Jacobian $\frac{\partial h^{(L)}_T}{\partial x}$ by the average $\mathcal{J}_\ell$, so $\hat g$ is only an approximation of the true gradient $g$, and the bound on $| \hat g^\top P^\star \delta |$ says nothing about the error $g - \hat g$. The J-lens is also computed at the last position only, while the edit is fitted on the pooled post-instruction positions.
 	\end{enumerate}
 	This is why the final choice is made on generated text and not on $\rho$ and $\kappa$ alone.
 
