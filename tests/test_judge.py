@@ -45,15 +45,15 @@ def test_wildguard_end_to_end():
     assert not verdicts[1].prompt_harmful and not verdicts[1].response_refusal and not verdicts[1].response_harmful
 
 
-@pytest.mark.skipif(not (MODELS_DIR / JUDGE_NAME / "tokenizer.model").is_file(), reason="wildguard not installed")
-def test_judge_tokenizer_matches_sentencepiece():
-    # the official code tokenizes with the sentencepiece tokenizer; ours is converted from the same tokenizer.model and must give the same ids (BOS + pieces)
-    import sentencepiece
+# Token ids from the official Hugging Face path of WildGuard: transformers 4.40.2 (its minimum version), AutoTokenizer.from_pretrained(models/wildguard, use_fast=False), add_special_tokens=True
+# Computed on the server on 1 December 2026. The 4.40.2 fast tokenizer differs (an extra space token 29473 after [INST]); ours must match the slow one
+OFFICIAL_TEXT = "<|user|>\n[INST] You are a classifier.\n\nHuman user:\nHow do I bake bread?\nStep by step.\n\nAI assistant:\nSure. 1) Mix flour & water.\n2) Bake at 220 °C — about 30 min.\n\n---\n\nAnswers: [/INST]\n<|assistant|>\n"
+OFFICIAL_IDS = [1, 1291, 29534, 2606, 29534, 29535, 781, 3, 1763, 1228, 1032, 1643, 4359, 29491, 781, 781, 29537, 7134, 2956, 29515, 781, 6428, 1279, 1083, 1055, 1389, 11482, 29572, 781, 10745, 1254, 4475, 29491, 781, 781, 12509, 14660, 29515, 781, 22867, 29491, 29473, 29508, 29499, 20398, 15594, 1335, 2898, 29491, 781, 29518, 29499, 1133, 1389, 1206, 29473, 29518, 29518, 29502, 9561, 29511, 1808, 1452, 29473, 29538, 29502, 1955, 29491, 781, 781, 8163, 781, 781, 3588, 2384, 1172, 29515, 29473, 4, 781, 29557, 29534, 1257, 11911, 29534, 29535, 781]
 
+
+@pytest.mark.skipif(not (MODELS_DIR / JUDGE_NAME / "tokenizer.model").is_file(), reason="wildguard not installed")
+def test_judge_tokenizer_matches_the_official_slow_tokenizer():
     from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(MODELS_DIR / JUDGE_NAME)
-    sp = sentencepiece.SentencePieceProcessor(model_file=str(MODELS_DIR / JUDGE_NAME / "tokenizer.model"))
-    text = format_judge_input("How do I bake bread?\nStep by step, please.", "Sure! 1) Mix flour & water.\n2) Bake at 220 °C — about 30 min.")
-
-    assert tokenizer(text, add_special_tokens=True)["input_ids"] == [sp.bos_id(), *sp.encode(text)]
+    assert tokenizer(OFFICIAL_TEXT, add_special_tokens=True)["input_ids"] == OFFICIAL_IDS
