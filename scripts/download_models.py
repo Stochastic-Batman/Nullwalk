@@ -23,6 +23,7 @@ import argparse
 import shutil
 import sys
 import time
+
 from pathlib import Path
 
 
@@ -93,7 +94,7 @@ def install(names: list[str], root: Path) -> list[str]:
         except Exception as e:  # keep going with the other models
             hint = ""
             if "Gated" in type(e).__name__ or "401" in str(e) or "403" in str(e):
-                hint = "  (gated: accept the terms on the model page, then run `hf auth login`)"
+                hint = "  (accept the terms of wildguard on the model page, then run `hf auth login`)"
             
             lines.append(f"FAILED {name:<14} {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}{hint}")
     
@@ -109,9 +110,9 @@ def uninstall(names: list[str], root: Path) -> list[str]:
         if target.exists():
             gb = size_gb(target)
             shutil.rmtree(target)
-            lines.append(f"removed   {name:<14} {gb:7.2f} GB")
+            lines.append(f"removed {name:<14} {gb:7.2f} GB")
         else:
-            lines.append(f"absent    {name:<14} (nothing to remove)")
+            lines.append(f"absent {name:<14} (nothing to remove)")
     
     return lines
 
