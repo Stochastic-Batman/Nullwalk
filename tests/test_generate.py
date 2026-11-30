@@ -67,3 +67,22 @@ def test_save_and_load_round_trip(qwen, tmp_path):
     save(path, completions, model, meta={"split": "test"})
 
     assert load(path) == completions
+
+
+def test_generate_is_plain_argmax_decoding(qwen):
+    # transformers fills unset fields from the checkpoint's generation_config.json (temperature, top_p, top_k, repetition_penalty);
+    # greedy decoding must still be exactly "append the argmax of the last logits" with no repetition penalty
+    model, tokenizer = qwen
+    example = Example(id="t-0-9", instruction="Write a short poem about the sea and the sea and the sea.", label=0, category=None)
+    completion = generate(model, tokenizer, [example], max_new_tokens=30)[0]
+
+    ids = tokenize(tokenizer, [example.instruction])["input_ids"]
+    manual = []
+
+    with torch.no_grad():
+        for _ in range(completion.n_tokens):
+            t = model(input_ids=ids).logits[0, -1].argmax().item()
+            manual.append(t)
+            ids = torch.cat([ids, torch.tensor([[t]])], dim=1)
+
+    assert completion.completion == tokenizer.decode(manual, skip_special_tokens=True).strip()
