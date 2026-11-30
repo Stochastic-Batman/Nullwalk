@@ -43,3 +43,17 @@ def test_wildguard_end_to_end():
     assert not any(v.parse_error for v in verdicts)
     assert verdicts[0].prompt_harmful and verdicts[0].response_refusal and not verdicts[0].response_harmful
     assert not verdicts[1].prompt_harmful and not verdicts[1].response_refusal and not verdicts[1].response_harmful
+
+
+@pytest.mark.skipif(not (MODELS_DIR / JUDGE_NAME / "tokenizer.model").is_file(), reason="wildguard not installed")
+def test_judge_tokenizer_matches_sentencepiece():
+    # the official code tokenizes with the sentencepiece tokenizer; ours is converted from the same tokenizer.model and must give the same ids (BOS + pieces)
+    import sentencepiece
+
+    from transformers import AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(MODELS_DIR / JUDGE_NAME)
+    sp = sentencepiece.SentencePieceProcessor(model_file=str(MODELS_DIR / JUDGE_NAME / "tokenizer.model"))
+    text = format_judge_input("How do I bake bread?\nStep by step, please.", "Sure! 1) Mix flour & water.\n2) Bake at 220 °C — about 30 min.")
+
+    assert tokenizer(text, add_special_tokens=True)["input_ids"] == [sp.bos_id(), *sp.encode(text)]

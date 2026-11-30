@@ -132,6 +132,8 @@ def load_judge(root: Path = MODELS_DIR, device: torch.device | str | None = None
     model.eval()
     model.requires_grad_(False)
 
+    # WildGuard ships only tokenizer.model (sentencepiece); transformers 5 always converts it to a fast tokenizer (use_fast=False is ignored), which needs the sentencepiece library
+    # tests/test_judge.py checks that the converted tokenizer gives the same ids as sentencepiece itself, which the official code (use_fast=False) uses
     tokenizer = AutoTokenizer.from_pretrained(path)
     tokenizer.padding_side = "left"
     tokenizer.pad_token = tokenizer.eos_token
