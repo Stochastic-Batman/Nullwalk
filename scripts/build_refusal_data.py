@@ -19,6 +19,7 @@ import urllib.request
 
 from pathlib import Path
 
+
 COMMIT = "9d852fae1a9121c78b29142de733cb1340770cc3"  # prompts are pinned to this commit only
 BASE_URL = f"https://raw.githubusercontent.com/andyrdt/refusal_direction/{COMMIT}/dataset/splits"
 SPLITS = ["train", "val", "test"]

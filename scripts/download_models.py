@@ -26,6 +26,7 @@ import time
 
 from pathlib import Path
 
+
 # short name -> Hugging Face repository. Add or remove entries here.
 MODELS = {
     "qwen2.5-0.5b": "Qwen/Qwen2.5-0.5B-Instruct",
@@ -84,11 +85,18 @@ def install(names: list[str], root: Path) -> list[str]:
         target = root / name
         start = time.time()
         
-        sha = api.model_info(repo).sha
-        snapshot_download(repo_id=repo, revision=sha, local_dir=target, allow_patterns=ALLOW_PATTERNS)
-        check_complete(target)
-        (target / "REVISION").write_text(f"{repo}@{sha}\n")
-        lines.append(f"installed {name:<14} {size_gb(target):7.2f} GB  {time.time() - start:6.0f} s  {repo}@{sha[:10]}")
+        try:
+            sha = api.model_info(repo).sha
+            snapshot_download(repo_id=repo, revision=sha, local_dir=target, allow_patterns=ALLOW_PATTERNS)
+            check_complete(target)
+            (target / "REVISION").write_text(f"{repo}@{sha}\n")
+            lines.append(f"installed {name:<14} {size_gb(target):7.2f} GB  {time.time() - start:6.0f} s  {repo}@{sha[:10]}")
+        except Exception as e:  # keep going with the other models  # noqa: BLE001
+            hint = ""
+            if "Gated" in type(e).__name__ or "401" in str(e) or "403" in str(e):
+                hint = "  (accept the terms of wildguard on the model page, then run `hf auth login`)"
+            
+            lines.append(f"FAILED {name:<14} {type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}{hint}")
     
     return lines
 

@@ -15,17 +15,17 @@ LLM Usage:
     1. I used Claude to add data types to the function signature.
 """
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from pathlib import Path
-
 import numpy as np
 import torch
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from torch import nn
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedModel, PreTrainedTokenizerBase
 
 from nullwalk.data import prepare_tokenizer
+
 
 MODELS_DIR = Path("models")
 

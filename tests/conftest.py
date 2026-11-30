@@ -1,11 +1,11 @@
-from pathlib import Path
-
 import pytest
 import torch
 
+from pathlib import Path
 from transformers import AutoTokenizer, Qwen2Config, Qwen2ForCausalLM
 
 from nullwalk.data import prepare_tokenizer
+
 
 QWEN_SMALL = Path("models/qwen2.5-0.5b")
 

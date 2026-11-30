@@ -50,4 +50,8 @@ dev = [
 ]
 
 [tool.ruff.lint.isort]
+# 1) all `import x` (standard library and third party together), 2) all `from x import y`, 3) our own package; then two blank lines
+default-section = "standard-library"
+known-first-party = ["nullwalk", "tests"]
 lines-between-types = 1
+lines-after-imports = 2

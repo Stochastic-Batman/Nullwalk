@@ -14,8 +14,8 @@ import json
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-
 from transformers import BatchEncoding, PreTrainedTokenizerBase
+
 
 DATA_DIR = Path("data/refusal")
 SPLITS = ("train", "val", "test")

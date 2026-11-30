@@ -5,6 +5,7 @@ import torch
 from nullwalk.model import block, edit, last_logits, leaf, load_model, n_layers, record
 from tests.conftest import QWEN_SMALL, random_batch
 
+
 D = 16
 
 
