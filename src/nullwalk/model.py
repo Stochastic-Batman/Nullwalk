@@ -12,7 +12,8 @@ h^(L) is the pre-norm residual stream after the last block, but Hugging Face's o
 Hooks are context managers, so they are always removed, even after an exception. If several are active at the same layer, they run in the order they were entered, each seeing the output of the previous one.
 
 LLM Usage:
-    1. I used Claude to add data types to the function signature.
+    1. I used Claude to add data types to the function signature
+    2. "ablate_everywhere" was written by Claude
 """
 
 import numpy as np
