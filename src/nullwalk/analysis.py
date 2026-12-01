@@ -62,3 +62,10 @@ def leftover_leakage(G: np.ndarray, leftover: np.ndarray, delta: np.ndarray) -> 
     G_leftover, G_delta = G @ leftover, G @ delta
 
     return float((G_leftover.T @ G_leftover) / (G_delta.T @ G_delta))
+
+
+# Edit size E||x' - x||_M over the rows of x, x' = x P^T + b, with ||v||_M^2 = v^T M v
+def edit_size(P: np.ndarray, b: np.ndarray, x: np.ndarray, M: np.ndarray) -> float:
+    shift = x @ (P - np.eye(len(P))).T + b
+
+    return float(np.mean(np.sqrt(np.einsum("nc,cd,nd->n", shift, M, shift))))

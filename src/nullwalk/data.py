@@ -18,6 +18,7 @@ from transformers import BatchEncoding, PreTrainedTokenizerBase
 
 
 DATA_DIR = Path("data/refusal")
+ALPACA_DIR = Path("data/alpaca")  # scripts/build_alpaca_data.py: split "alpaca", harmless instructions with reference outputs, for the CE loss
 SPLITS = ("train", "val", "test")
 
 # split at the instruction: everything after it is the post-instruction part
@@ -41,6 +42,17 @@ def load_split(split: str, root: Path = DATA_DIR) -> list[Example]:
     path = root / f"{split}.json"
     rows = json.loads(path.read_text(encoding="utf-8"))["examples"]
     return [Example(id=r["id"], instruction=r["instruction"], label=int(r["label"]), category=r.get("category")) for r in rows]
+
+
+# The split "alpaca" lives in ALPACA_DIR, the others in DATA_DIR
+def load_examples(split: str) -> list[Example]:
+    return load_split(split, ALPACA_DIR) if split == "alpaca" else load_split(split)
+
+
+# Reference outputs of the Alpaca sample, by example id
+def load_alpaca_outputs(root: Path = ALPACA_DIR) -> dict[str, str]:
+    rows = json.loads((root / "alpaca.json").read_text(encoding="utf-8"))["examples"]
+    return {r["id"]: r["output"] for r in rows}
 
 
 # Token ids of the post-instruction positions (the template after the instruction), from the tokenizer itself

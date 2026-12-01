@@ -28,42 +28,19 @@ import numpy as np
 import time
 import torch
 
-from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 
 from nullwalk.analysis import cost_ratio_orthonormal, leakage, leftover_leakage
-from nullwalk.cache import cache_dir, load_layer, load_meta, pool
-from nullwalk.data import Example, load_split
+from nullwalk.cache import kept_activations
 from nullwalk.erasers import Statistics, cost, fit_ablation, leace_direction, leace_edit, nullwalk_leftover, orthonormal_rows, statistics
 from nullwalk.model import load_model, n_layers
 from nullwalk.readout import gradients, jlens_vectors
-from nullwalk.scores import keep_mask, load_tokens, tokens_path
+from nullwalk.scores import kept_examples, load_tokens, tokens_path
 
 
 RESULTS_DIR = Path("data/results")
 K_GRID = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096)
-
-
-# Kept prompts of a split (refusal paper, Appendix B), in split order
-def kept_examples(model_name: str, split: str) -> list[Example]:
-    scored = json.loads((tokens_path(model_name).parent / f"s_{split}.json").read_text(encoding="utf-8"))
-    s_by_id = dict(zip(scored["ids"], scored["s"], strict=True))
-    examples = load_split(split)
-    s_o = np.array([s_by_id[e.id] for e in examples])
-    z = np.array([e.label for e in examples])
-
-    return [e for e, k in zip(examples, keep_mask(s_o, z), strict=True) if k]
-
-
-# Pooled activations (n_kept * n_post, d) and labels of the kept prompts at one layer, rows in the order of kept
-def kept_activations(model_name: str, split: str, layer: int, kept: Sequence[Example]) -> tuple[np.ndarray, np.ndarray]:
-    path = cache_dir(model_name, split)
-    row = {i: r for r, i in enumerate(load_meta(path)["ids"])}
-    x, z = load_layer(path, layer)
-    rows = [row[e.id] for e in kept]
-
-    return pool(x[rows], z[rows])
 
 
 # rho, kappa_train, kappa_val and kappa_val_delta_val of an edit P, b fitted on train

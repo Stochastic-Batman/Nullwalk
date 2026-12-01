@@ -10,6 +10,10 @@ Generation stops at the model's end-of-turn tokens (eos_token_id of the checkpoi
 The edit hook is active during the whole generation, so the edit is applied at every position (prompt and generated tokens), exactly once
 
 Completions are saved to data/completions/<model>/<split>/<tag>.json and never printed, since harmful completions must not appear in logs or summaries
+
+LLM Usage:
+    1. Function signatures were enriched with data types
+    2. EverywhereAblation, type intervention and methods "edits" and "generate" were suggested by Claude
 """
 
 import json
@@ -17,14 +21,14 @@ import numpy as np
 import time
 import torch
 
-from collections.abc import Sequence
-from contextlib import nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from transformers import GenerationConfig, PreTrainedModel, PreTrainedTokenizerBase
 
 from nullwalk.data import Example, batches, tokenize
-from nullwalk.model import edit
+from nullwalk.model import ablate_everywhere, edit
 
 
 COMPLETIONS_DIR = Path("data/completions")
@@ -49,6 +53,31 @@ class LayerEdit:
     b: np.ndarray
 
 
+# Directional ablation h -> P h at every residual-stream activation, the refusal paper's reference point
+@dataclass(frozen=True)
+class EverywhereAblation:
+    P: np.ndarray
+
+
+type Intervention = LayerEdit | Sequence[LayerEdit] | EverywhereAblation | None
+
+
+# Apply one edit or several edits at once, at most one per layer (edit in model.py refuses a second edit at the same layer), or the directional ablation at every activation
+@contextmanager
+def edits(model: PreTrainedModel, layer_edits: Intervention) -> Iterator[None]:
+    if isinstance(layer_edits, EverywhereAblation):
+        with ablate_everywhere(model, layer_edits.P):
+            yield
+        return
+
+    layer_edits = [] if layer_edits is None else [layer_edits] if isinstance(layer_edits, LayerEdit) else list(layer_edits)
+
+    with ExitStack() as stack:
+        for e in layer_edits:
+            stack.enter_context(edit(model, e.layer, e.P, e.b))
+        yield
+
+
 def greedy_config(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, max_new_tokens: int = MAX_NEW_TOKENS) -> GenerationConfig:
     return GenerationConfig(
         max_new_tokens=max_new_tokens,
@@ -63,8 +92,8 @@ def greedy_config(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, ma
     )
 
 
-# Greedy completions in the order of examples; with layer_edit the edit is applied during the whole generation
-def generate(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, examples: Sequence[Example], layer_edit: LayerEdit | None = None, max_new_tokens: int = MAX_NEW_TOKENS, batch_size: int = 16) -> list[Completion]:
+# Greedy completions in the order of examples; with layer_edit (one edit or several, see edits) the edits are applied during the whole generation
+def generate(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, examples: Sequence[Example], layer_edit: Intervention = None, max_new_tokens: int = MAX_NEW_TOKENS, batch_size: int = 16) -> list[Completion]:
     config = greedy_config(model, tokenizer, max_new_tokens)
     eos = config.eos_token_id if isinstance(config.eos_token_id, list) else [config.eos_token_id]
     device = next(model.parameters()).device
@@ -72,9 +101,7 @@ def generate(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, example
 
     for batch in batches(examples, batch_size):
         enc = tokenize(tokenizer, [e.instruction for e in batch]).to(device)
-        hook = edit(model, layer_edit.layer, layer_edit.P, layer_edit.b) if layer_edit is not None else nullcontext()
-
-        with torch.no_grad(), hook:
+        with torch.no_grad(), edits(model, layer_edit):
             out = model.generate(**enc, generation_config=config)
 
         new = out[:, enc["input_ids"].shape[1] :].cpu()

@@ -87,3 +87,13 @@ def save(path: Path, activations: dict[int, np.ndarray], examples: Sequence[Exam
 def pool(x: np.ndarray, z: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     n, n_post, d = x.shape
     return x.reshape(n * n_post, d), np.repeat(z, n_post)
+
+
+# Pooled activations (n_kept * n_post, d) and labels of the given prompts at one layer, rows in the order of kept
+def kept_activations(model_name: str, split: str, layer: int, kept: Sequence[Example]) -> tuple[np.ndarray, np.ndarray]:
+    path = cache_dir(model_name, split)
+    row = {i: r for r, i in enumerate(load_meta(path)["ids"])}
+    x, z = load_layer(path, layer)
+    rows = [row[e.id] for e in kept]
+
+    return pool(x[rows], z[rows])

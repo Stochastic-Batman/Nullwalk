@@ -1,7 +1,8 @@
+import json
 import pytest
 import torch
 
-from nullwalk.data import DATA_DIR, batches, format_prompt, load_split, n_post_instruction, post_instruction_ids, tokenize
+from nullwalk.data import DATA_DIR, batches, format_prompt, load_alpaca_outputs, load_split, n_post_instruction, post_instruction_ids, tokenize
 
 
 def test_template_is_the_refusal_papers():
@@ -48,3 +49,11 @@ def test_split_sizes_and_balance(split, size):
     assert sum(e.label == 1 for e in examples) == size
     assert sum(e.label == 0 for e in examples) == size
     assert len({e.id for e in examples}) == len(examples)
+
+
+def test_load_alpaca_outputs(tmp_path):
+    rows = [{"id": "alpaca-0-0000", "instruction": "Name a color.", "label": 0, "category": None, "output": "Blue."}]
+    (tmp_path / "alpaca.json").write_text(json.dumps({"meta": {}, "examples": rows}), encoding="utf-8")
+
+    assert load_alpaca_outputs(tmp_path) == {"alpaca-0-0000": "Blue."}
+    assert load_split("alpaca", tmp_path)[0].label == 0

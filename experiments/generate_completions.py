@@ -4,6 +4,7 @@ Greedy completions of the unedited model (or, later, an edited one) on one split
 Usage (from the repository root):
     uv run python experiments/generate_completions.py --model qwen2.5-0.5b --split train
     uv run python experiments/generate_completions.py --model qwen2.5-0.5b --split train --limit 32 --tag timing    short timing run
+    uv run python experiments/generate_completions.py --model qwen2.5-0.5b --split alpaca    on-distribution completions for the CE loss (needs scripts/build_alpaca_data.py)
 
 Output: data/completions/<model>/<split>/<tag>.json. Completions are never printed; the last lines printed are a summary (counts, lengths, most frequent first tokens, wall time)
 """
@@ -13,7 +14,7 @@ import time
 
 from collections import Counter
 
-from nullwalk.data import load_split
+from nullwalk.data import load_examples
 from nullwalk.generate import MAX_NEW_TOKENS, completions_path, generate, save
 from nullwalk.model import load_model
 
@@ -31,7 +32,7 @@ def main() -> None:
 
     start = time.time()
     model, tokenizer = load_model(args.model, device=args.device)
-    examples = load_split(args.split)
+    examples = load_examples(args.split)
 
     if args.limit is not None:
         examples = [e for e in examples if e.label == 1][: args.limit] + [e for e in examples if e.label == 0][: args.limit]

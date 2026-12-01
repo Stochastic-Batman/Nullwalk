@@ -30,6 +30,8 @@ from collections.abc import Sequence
 from pathlib import Path
 from transformers import PreTrainedTokenizerBase
 
+from nullwalk.data import Example, load_split
+
 
 TOKENS_DIR = Path("data/tokens")
 EPS = 1e-8
@@ -139,3 +141,14 @@ def save_tokens(path: Path, info: dict) -> None:
 
 def load_tokens(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
+
+
+# Kept prompts of a split (refusal paper, Appendix B), in split order; needs s_<split>.json from choose_tokens.py
+def kept_examples(model_name: str, split: str) -> list[Example]:
+    scored = json.loads((tokens_path(model_name).parent / f"s_{split}.json").read_text(encoding="utf-8"))
+    s_by_id = dict(zip(scored["ids"], scored["s"], strict=True))
+    examples = load_split(split)
+    s_o = np.array([s_by_id[e.id] for e in examples])
+    z = np.array([e.label for e in examples])
+
+    return [e for e, k in zip(examples, keep_mask(s_o, z), strict=True) if k]

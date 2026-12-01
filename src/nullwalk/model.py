@@ -171,6 +171,39 @@ def leaf(model: PreTrainedModel, layer: int) -> Iterator[dict[str, torch.Tensor]
         handle.remove()
 
 
+@contextmanager
+def ablate_everywhere(model: PreTrainedModel, P: np.ndarray) -> Iterator[None]:
+    """
+    Directional ablation as in "Refusal in Language Models Is Mediated by a Single Direction" (Section 2.4): h -> P @ h with P = I - r_hat r_hat^T, at every residual-stream activation of every layer and position
+    As in its code (github.com/andyrdt/refusal_direction, Apache-2.0), hooks on the input of every block and on the output of every attention and MLP module, so nothing written to the residual stream keeps the r_hat component
+    Not combinable with edit at the same time (the per-layer once-only guard does not cover these hooks)
+    """
+    device = next(model.parameters()).device
+    P_t = torch.as_tensor(P, dtype=torch.float64, device=device)
+
+    def project(h: torch.Tensor) -> torch.Tensor:
+        dtype = _compute_dtype(h)
+        return (h.to(dtype) @ P_t.T.to(dtype)).to(h.dtype)
+
+    def pre_hook(module: nn.Module, args: tuple) -> tuple:
+        return (project(args[0]), *args[1:])
+
+    def hook(module: nn.Module, args: tuple, output: torch.Tensor | tuple) -> torch.Tensor | tuple:
+        return _set_h(output, project(_get_h(output)))
+
+    handles = []
+    for b in blocks(model):
+        handles.append(b.register_forward_pre_hook(pre_hook))
+        handles.append(b.self_attn.register_forward_hook(hook))
+        handles.append(b.mlp.register_forward_hook(hook))
+
+    try:
+        yield
+    finally:
+        for handle in handles:
+            handle.remove()
+
+
 # Logits o at the last prompt position T, shape (batch, |V|). The batch must be padded on the left
 def last_logits(model: PreTrainedModel, batch: dict[str, torch.Tensor]) -> torch.Tensor:
     device = next(model.parameters()).device
