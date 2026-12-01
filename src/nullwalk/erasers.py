@@ -78,7 +78,7 @@ def leace_direction(stats: Statistics, rcond: float = RCOND) -> np.ndarray:
 
 # Orthonormal basis of row(A): A = U S V^T, keeping the singular values > rcond * max(S)
 def orthonormal_rows(A: np.ndarray, rcond: float = RCOND) -> np.ndarray:
-    U, S, V_T = np.linalg.svd(A, full_matrices=False)
+    _U, S, V_T = np.linalg.svd(A, full_matrices=False)
     keep = S > rcond * S.max()
 
     return V_T[keep, :]
@@ -127,7 +127,7 @@ def cost(P: np.ndarray, b: np.ndarray, stats: Statistics, M: np.ndarray) -> floa
 
 # Gradient readout A = V_k^T: G = U S V^T, shape (k, d)
 def gradient_readout(G: np.ndarray, k: int) -> np.ndarray:
-    U, S, V_T = np.linalg.svd(G, full_matrices=False)
+    _U, _S, V_T = np.linalg.svd(G, full_matrices=False)
     return V_T[:k]
 
 

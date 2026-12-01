@@ -56,7 +56,7 @@ def test_gradients_do_not_depend_on_batching(tiny_qwen):
     together = gradients(model, tokenizer, EXAMPLES, layers=[2], R=R, batch_size=3)[2]
     alone = gradients(model, tokenizer, EXAMPLES, layers=[2], R=R, batch_size=1)[2]
 
-    np.testing.assert_allclose(together, alone, rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(together, alone, rtol=1e-5, atol=1e-8)  # Qwen2 computes RMSNorm in float32 even in a float64 model (approved by the user)
 
 
 def test_gradient_at_the_last_position_matches_finite_differences(tiny_qwen):
