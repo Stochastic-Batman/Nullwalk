@@ -41,3 +41,14 @@ def random_batch(seed: int, batch: int, length: int, vocab: int = 64, pad_left: 
         attention_mask[i, :n_pad] = 0
 
     return {"input_ids": input_ids, "attention_mask": attention_mask}
+
+
+@pytest.fixture(scope="session")
+def tiny_qwen(qwen_tokenizer):
+    """A tiny random Qwen2 model with the real Qwen2.5 vocabulary, in float64, together with the real tokenizer, so data.tokenize works on it"""
+    config = Qwen2Config(vocab_size=len(qwen_tokenizer), hidden_size=16, intermediate_size=32, num_hidden_layers=4, num_attention_heads=4, num_key_value_heads=2, max_position_embeddings=256, tie_word_embeddings=True)
+    torch.manual_seed(1)  # weight initialization only
+    model = Qwen2ForCausalLM(config).double().eval()
+    model.requires_grad_(False)
+
+    return model, qwen_tokenizer

@@ -101,7 +101,7 @@ def record(model: PreTrainedModel, layer: int, positions: slice | None = None, k
     idx = positions if positions is not None else slice(None)
 
     def hook(module: nn.Module, args: tuple, output: torch.Tensor | tuple) -> None:
-        h = _get_h(output)[:, idx, :]
+        h = _get_h(output) if positions is None else _get_h(output)[:, idx, :]  # without positions, h itself (not a view), so autograd can differentiate with respect to it
         store.append(h if keep_graph else h.detach().float().cpu())
 
     handle = block(model, layer).register_forward_hook(hook)
