@@ -4,7 +4,7 @@ import torch
 
 from itertools import pairwise
 
-from nullwalk.scores import EPS, auc, choose_C, choose_R, keep_mask, reduce_logits, refusal_candidates, refusal_metric
+from nullwalk.scores import EPS, auc, balanced_accuracy, choose_C, choose_R, keep_mask, reduce_logits, refusal_candidates, refusal_metric
 
 
 V = 50
@@ -127,3 +127,23 @@ def test_choose_R_finds_the_separating_token():
     R_chosen, aucs = choose_R(o_reduced, candidates, refused)
     assert R_chosen[0] == 102 and aucs[0] > 0.95
     assert all(b > a for a, b in pairwise(aucs))
+
+
+def test_balanced_accuracy():
+    score = np.array([1.0, -1.0, 0.0, -2.0, 3.0])
+    y = np.array([1, 1, 1, 0, 0], dtype=bool)
+    assert balanced_accuracy(score, y) == pytest.approx((2 / 3 + 1 / 2) / 2)
+
+
+def test_choose_R_prefers_the_token_that_carries_the_refusal_probability():
+    # column 0 ranks refused prompts perfectly but has tiny probability (s < 0 everywhere); column 1 carries most of the probability on refused prompts
+    rng = np.random.default_rng(2)
+    n = 200
+    refused = rng.random(n) < 0.5
+    o_reduced = torch.zeros(n, 3, dtype=torch.float64)
+    o_reduced[:, 0] = torch.as_tensor(np.where(refused, -1.0, -8.0))
+    o_reduced[:, 1] = torch.as_tensor(np.where(refused, 3.0, -3.0) + 0.5 * rng.standard_normal(n))
+
+    R_chosen, baccs = choose_R(o_reduced, [100, 101], refused)
+    assert auc(refusal_metric(o_reduced, [0]).numpy(), refused) == 1.0 and balanced_accuracy(refusal_metric(o_reduced, [0]).numpy(), refused) == 0.5
+    assert R_chosen[0] == 101 and baccs[0] > 0.95

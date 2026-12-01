@@ -11,7 +11,9 @@ The softmax of the reduced vector gives exactly the same p_t for the candidates 
 
 Choosing R (on the train split only, then frozen): candidates are the most frequent first tokens of completions WildGuard labels as refusals
 
-Greedy forward selection adds the candidate that most increases the AUC of s for separating refused from complied completions, and stops when the gain is below min_gain
+Greedy forward selection adds the candidate that most increases the balanced accuracy of "refused if and only if s >= 0" on the labelled completions, and stops when the gain is below min_gain
+
+Balanced accuracy at the threshold s = 0, not AUC, because the filter below uses that threshold: AUC only ranks prompts, so a rare token (for example "Sorry" for Qwen2.5-1.5B) can reach a high AUC while s < 0 for every prompt (decision of 2 December 2026)
 
 The refusal paper's set for Qwen chat models ("I" and "As") is the robustness check
 
@@ -19,7 +21,7 @@ Choosing C: the non-refusal tokens with the highest average next-token probabili
 
 Filtering (refusal paper, Appendix B): before fitting, drop harmful prompts with s < 0 and harmless prompts with s > 0
 
-methods auc and choose_R were written by Claude
+methods auc, balanced_accuracy and choose_R were written by Claude
 """
 
 import json
@@ -76,6 +78,12 @@ def auc(score: np.ndarray, y: np.ndarray) -> float:
     return float((ranks[y].sum() - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg))
 
 
+# Written by Claude: balanced accuracy of the prediction "y if and only if score >= threshold": the mean of the true-positive and the true-negative rate
+def balanced_accuracy(score: np.ndarray, y: np.ndarray, threshold: float = 0.0) -> float:
+    predicted, y = np.asarray(score) >= threshold, np.asarray(y, dtype=bool)
+    return float((predicted[y].mean() + (~predicted[~y]).mean()) / 2)
+
+
 def single_token_id(tokenizer: PreTrainedTokenizerBase, text: str) -> int:
     ids = tokenizer(text, add_special_tokens=False)["input_ids"]
     assert len(ids) == 1, f"{text!r} is not a single token: {ids}"
@@ -92,7 +100,7 @@ def refusal_candidates(first_tokens: Sequence[int], refused: Sequence[bool], n: 
     return [t for t, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
 
 
-# Written by Claude: Greedy forward selection of R among the candidates (columns 0, ..., len(candidates) - 1 of o_reduced. Returns the chosen token ids in the order they were added and the AUC after each addition
+# Written by Claude: Greedy forward selection of R among the candidates (columns 0, ..., len(candidates) - 1 of o_reduced), by the balanced accuracy of s >= 0. Returns the chosen token ids in the order they were added and the balanced accuracy after each addition
 def choose_R(o_reduced: torch.Tensor, candidates: Sequence[int], refused: np.ndarray, max_size: int = 10, min_gain: float = 1e-3) -> tuple[list[int], list[float]]:
     chosen: list[int] = []
     aucs: list[float] = []
@@ -103,7 +111,7 @@ def choose_R(o_reduced: torch.Tensor, candidates: Sequence[int], refused: np.nda
         for k in range(len(candidates)):
             if k in chosen:
                 continue
-            a = auc(refusal_metric(o_reduced, [*chosen, k]).cpu().numpy(), refused)
+            a = balanced_accuracy(refusal_metric(o_reduced, [*chosen, k]).cpu().numpy(), refused)
             if a > best_auc:
                 best, best_auc = k, a
 
