@@ -41,10 +41,24 @@ def cost_ratio(A: np.ndarray, delta: np.ndarray, M: np.ndarray) -> float:
 
 # kappa = ||G P delta||^2 / ||G delta||^2 for a fitted edit P (assumes G delta != 0)
 def leakage(G: np.ndarray, P: np.ndarray, delta: np.ndarray) -> float:
-    numerator = G @ P @ delta
+    numerator = G @ (P @ delta)  # n * d vs n * d^2 of G @ P @ delta
     numerator = numerator.T @ numerator
 
     denominator = G @ delta
     denominator = denominator.T @ denominator
 
     return float(numerator / denominator)
+
+
+# rho for M = I and A with orthonormal rows, without E_A: ||A delta||^2 / ||delta||^2
+def cost_ratio_orthonormal(A: np.ndarray, delta: np.ndarray) -> float:
+    A_delta = A @ delta
+
+    return float((A_delta.T @ A_delta) / (delta @ delta))
+
+
+# kappa from the leftover P delta instead of P: ||G leftover||^2 / ||G delta||^2
+def leftover_leakage(G: np.ndarray, leftover: np.ndarray, delta: np.ndarray) -> float:
+    G_leftover, G_delta = G @ leftover, G @ delta
+
+    return float((G_leftover.T @ G_leftover) / (G_delta.T @ G_delta))

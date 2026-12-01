@@ -117,6 +117,12 @@ def nullwalk_edit(stats: Statistics, A: np.ndarray, M: np.ndarray, rcond: float 
     return np.eye(len(w)) + D, -D @ stats.mu
 
 
+# Leftover P* delta_x of the Nullwalk edit fitted with delta, for M = I and A with orthonormal rows, without forming P*
+def nullwalk_leftover(A: np.ndarray, delta: np.ndarray, w: np.ndarray, delta_x: np.ndarray) -> np.ndarray:
+    E_A_delta = A.T @ (A @ delta)
+    return delta_x - E_A_delta * (w @ delta_x) / (w @ delta)
+
+
 # Cost J(P, b) = tr(D^T M D Cov(x)) + ||D mu + b||_M^2 with D = P - I, ||v||_M^2 = v^T M v
 def cost(P: np.ndarray, b: np.ndarray, stats: Statistics, M: np.ndarray) -> float:
     D = P - np.eye(len(P))

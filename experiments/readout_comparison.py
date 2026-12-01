@@ -32,10 +32,10 @@ from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
 
-from nullwalk.analysis import leakage
+from nullwalk.analysis import cost_ratio_orthonormal, leakage, leftover_leakage
 from nullwalk.cache import cache_dir, load_layer, load_meta, pool
 from nullwalk.data import Example, load_split
-from nullwalk.erasers import Statistics, cost, fit_ablation, leace_edit, nullwalk_edit, orthonormal_rows, random_readout, statistics
+from nullwalk.erasers import Statistics, cost, fit_ablation, leace_direction, leace_edit, nullwalk_leftover, orthonormal_rows, statistics
 from nullwalk.model import load_model, n_layers
 from nullwalk.readout import gradients, jlens_vectors
 from nullwalk.scores import keep_mask, load_tokens, tokens_path
@@ -70,6 +70,14 @@ def kept_activations(model_name: str, split: str, layer: int, kept: Sequence[Exa
 def scores(P: np.ndarray, b: np.ndarray, stats: Statistics, J_leace: float, G_train: np.ndarray, G_val: np.ndarray, delta_val: np.ndarray) -> dict[str, float]:
     I = np.eye(len(P))
     return {"rho": cost(P, b, stats, I) / J_leace, "kappa_train": leakage(G_train, P, stats.delta), "kappa_val": leakage(G_val, P, stats.delta), "kappa_val_delta_val": leakage(G_val, P, delta_val)}
+
+
+# The same numbers for a Nullwalk edit with M = I and a readout A with orthonormal rows, from the leftovers only (P* is never formed)
+def nullwalk_scores(A: np.ndarray, stats: Statistics, w: np.ndarray, G_train: np.ndarray, G_val: np.ndarray, delta_val: np.ndarray) -> dict[str, float]:
+    leftover = nullwalk_leftover(A, stats.delta, w, stats.delta)
+    leftover_val = nullwalk_leftover(A, stats.delta, w, delta_val)
+
+    return {"rho": cost_ratio_orthonormal(A, stats.delta), "kappa_train": leftover_leakage(G_train, leftover, stats.delta), "kappa_val": leftover_leakage(G_val, leftover, stats.delta), "kappa_val_delta_val": leftover_leakage(G_val, leftover_val, delta_val)}
 
 
 def main() -> None:
@@ -119,6 +127,7 @@ def main() -> None:
         J_leace = cost(P_leace, b_leace, stats, I)
 
         score = partial(scores, stats=stats, J_leace=J_leace, G_train=G_train, G_val=G_val, delta_val=delta_val)
+        score_A = partial(nullwalk_scores, stats=stats, w=leace_direction(stats), G_train=G_train, G_val=G_val, delta_val=delta_val)
 
         _, sigma, V_T = np.linalg.svd(G_train, full_matrices=False)
         rank = int(np.sum(sigma > 1e-10 * sigma[0]))
@@ -126,15 +135,15 @@ def main() -> None:
 
         gradient = []
         for k in ks:
-            gradient.append({"k": k, **score(*nullwalk_edit(stats, V_T[:k], I))})
+            gradient.append({"k": k, **score_A(V_T[:k])})  # n * d + d * k vs d^3 of score(*nullwalk_edit(stats, V_T[:k], I))
 
         random = []
         for k in ks:
-            runs = [score(*nullwalk_edit(stats, random_readout(k, d, np.random.default_rng(seed), I), I)) for seed in range(args.seeds)]
+            runs = [score_A(orthonormal_rows(np.random.default_rng(seed).standard_normal((k, d)))) for seed in range(args.seeds)]  # n * d + d * k^2 vs d^3 of score(*nullwalk_edit(stats, random_readout(k, d, np.random.default_rng(seed), I), I)); Gamma for M = I, the same draw as random_readout
             random.append({"k": k, **{key: float(np.mean([r[key] for r in runs])) for key in runs[0]}, **{f"{key}_std": float(np.std([r[key] for r in runs])) for key in runs[0]}})
 
         A_jlens = orthonormal_rows(J[layer])
-        jlens = {"k": int(A_jlens.shape[0]), **score(*nullwalk_edit(stats, A_jlens, I))}
+        jlens = {"k": int(A_jlens.shape[0]), **score_A(A_jlens)}  # n * d + d * k vs d^3 of score(*nullwalk_edit(stats, A_jlens, I))
         leace = score(P_leace, b_leace)
         ablation = score(*fit_ablation(*kept_activations(args.model, "train", layer, train)))
 

@@ -1,8 +1,8 @@
 import numpy as np
 import pytest
 
-from nullwalk.analysis import cost_ratio, leakage
-from nullwalk.erasers import RCOND, apply, cost, fit_ablation, fit_leace, fit_nullwalk, gradient_readout, leace_direction, leace_edit, nullwalk_edit, orthonormal_rows, projection, psd_pinv, psd_sqrt, random_readout, statistics
+from nullwalk.analysis import cost_ratio, cost_ratio_orthonormal, leakage, leftover_leakage
+from nullwalk.erasers import RCOND, apply, cost, fit_ablation, fit_leace, fit_nullwalk, gradient_readout, leace_direction, leace_edit, nullwalk_edit, nullwalk_leftover, orthonormal_rows, projection, psd_pinv, psd_sqrt, random_readout, statistics
 
 
 D = 8
@@ -302,3 +302,23 @@ def test_random_readout_has_mean_kappa_at_least_one_minus_k_over_d_squared():
     kappas = np.array([leakage(G, nullwalk_edit(stats, random_readout(k, D, np.random.default_rng(seed), M), M)[0], stats.delta) for seed in range(2000)])
 
     assert kappas.mean() >= (1 - k / D) ** 2 - 4 * kappas.std() / np.sqrt(len(kappas))
+
+
+# --- fast path for M = I (readout_comparison.py) ---
+
+
+def test_fast_path_matches_the_full_edit():
+    x, z = make_data(23)
+    stats = statistics(x, z)
+    rng = np.random.default_rng(23)
+    A = orthonormal_rows(rng.standard_normal((3, D)))
+    G = rng.standard_normal((30, D))
+    delta_x = rng.standard_normal(D)
+    I = np.eye(D)
+    P, _ = nullwalk_edit(stats, A, I)
+    w = leace_direction(stats)
+
+    np.testing.assert_allclose(nullwalk_leftover(A, stats.delta, w, delta_x), P @ delta_x, atol=1e-10)
+    np.testing.assert_allclose(nullwalk_leftover(A, stats.delta, w, stats.delta), P @ stats.delta, atol=1e-10)
+    assert cost_ratio_orthonormal(A, stats.delta) == pytest.approx(cost_ratio(A, stats.delta, I), rel=1e-10)
+    assert leftover_leakage(G, P @ delta_x, delta_x) == pytest.approx(leakage(G, P, delta_x), rel=1e-10)
