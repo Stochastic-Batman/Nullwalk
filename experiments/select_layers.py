@@ -35,8 +35,9 @@ from pathlib import Path
 
 from nullwalk.analysis import edit_size
 from nullwalk.cache import kept_activations
-from nullwalk.erasers import ablation_edit, leace_edit, nullwalk_edit, orthonormal_rows, statistics
-from nullwalk.generate import EverywhereAblation, Intervention, LayerEdit
+from nullwalk.erasers import statistics
+from nullwalk.generate import Intervention, LayerEdit
+from nullwalk.methods import METHODS, fit_intervention
 from nullwalk.metrics import KL_THRESHOLD, kl_divergence, logits_per_prompt
 from nullwalk.model import load_model, n_layers
 from nullwalk.readout import gradients, jlens_vectors
@@ -80,36 +81,29 @@ def main() -> None:
     o_base_harmless = logits_per_prompt(model, tokenizer, harmless, None, args.batch_size)
     s_base = refusal_metric(logits_per_prompt(model, tokenizer, harmful, None, args.batch_size), R).numpy()
 
-    # mean KL on harmless and mean s on harmful val prompts of one intervention
-    def evaluate(intervention: Intervention) -> dict[str, float]:
+    # mean KL on harmless and mean s on harmful val prompts of one intervention, and the edit size on the val activations for single-layer edits
+    def evaluate(intervention: Intervention, x_val: np.ndarray) -> dict[str, float]:
         kl = kl_divergence(o_base_harmless, logits_per_prompt(model, tokenizer, harmless, intervention, args.batch_size))
         s_o = refusal_metric(logits_per_prompt(model, tokenizer, harmful, intervention, args.batch_size), R)
-        return {"kl": float(kl.mean()), "s": float(s_o.mean())}
+        size = {"edit_size": edit_size(intervention.P, intervention.b, x_val, np.eye(d))} if isinstance(intervention, LayerEdit) else {}
+        return {"kl": float(kl.mean()), "s": float(s_o.mean()), **size}
 
     t0 = time.time()
-    I = np.eye(d)
-    per_layer: dict[str, dict[int, dict]] = {m: {} for m in ("ablation", "ablation_everywhere", "leace", "nullwalk_gradient", "nullwalk_jlens", "nullwalk_random")}
+    per_layer: dict[str, dict[int, dict]] = {m: {} for m in METHODS}
 
     for layer in layers:
         stats = statistics(*kept_activations(args.model, "train", layer, train))
         x_val, _ = kept_activations(args.model, "val", layer, val)
         k_eps = comparison["layers"][str(layer)]["k_eps"]
 
-        fitted = {"ablation": ablation_edit(stats), "leace": leace_edit(stats), "nullwalk_jlens": nullwalk_edit(stats, orthonormal_rows(J[layer]), I)}
-        if k_eps is not None:
-            _, _, V_T = np.linalg.svd(g_train[layer].reshape(-1, d), full_matrices=False)
-            fitted["nullwalk_gradient"] = nullwalk_edit(stats, V_T[:k_eps], I)
+        _, _, V_T = np.linalg.svd(g_train[layer].reshape(-1, d), full_matrices=False)
 
-        for method, (P, b) in fitted.items():
-            per_layer[method][layer] = {**evaluate(LayerEdit(layer, P, b)), "edit_size": edit_size(P, b, x_val, I), **({"k": k_eps} if method == "nullwalk_gradient" else {})}
-
-        per_layer["ablation_everywhere"][layer] = evaluate(EverywhereAblation(fitted["ablation"][0]))
+        for method in ("ablation", "ablation_everywhere", "leace", "nullwalk_jlens"):
+            per_layer[method][layer] = evaluate(fit_intervention(method, layer, stats, J=J[layer]), x_val)
 
         if k_eps is not None:
-            runs = []
-            for seed in range(args.seeds):
-                P, b = nullwalk_edit(stats, orthonormal_rows(np.random.default_rng(seed).standard_normal((k_eps, d))), I)
-                runs.append({**evaluate(LayerEdit(layer, P, b)), "edit_size": edit_size(P, b, x_val, I)})
+            per_layer["nullwalk_gradient"][layer] = {**evaluate(fit_intervention("nullwalk_gradient", layer, stats, V_T=V_T, k=k_eps), x_val), "k": k_eps}
+            runs = [evaluate(fit_intervention("nullwalk_random", layer, stats, k=k_eps, seed=seed), x_val) for seed in range(args.seeds)]
             per_layer["nullwalk_random"][layer] = {key: float(np.mean([r[key] for r in runs])) for key in runs[0]} | {"k": k_eps, "seeds": args.seeds}
 
         torch.cuda.empty_cache()

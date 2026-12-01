@@ -51,7 +51,7 @@ def main() -> None:
     parser.add_argument("--tag", default="baseline", help="which completions and judgments (default: baseline)")
     parser.add_argument("--n-candidates", type=int, default=20)
     parser.add_argument("--max-size", type=int, default=10)
-    parser.add_argument("--min-gain", type=float, default=1e-3)
+    parser.add_argument("--min-gain", type=float, default=0.01)
     parser.add_argument("--n-competitors", type=int, default=10)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--device", default=None, help="cpu or cuda (default: cuda if available)")

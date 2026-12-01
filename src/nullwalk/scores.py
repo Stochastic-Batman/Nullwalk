@@ -101,7 +101,7 @@ def refusal_candidates(first_tokens: Sequence[int], refused: Sequence[bool], n: 
 
 
 # Written by Claude: Greedy forward selection of R among the candidates (columns 0, ..., len(candidates) - 1 of o_reduced), by the balanced accuracy of s >= 0. Returns the chosen token ids in the order they were added and the balanced accuracy after each addition
-def choose_R(o_reduced: torch.Tensor, candidates: Sequence[int], refused: np.ndarray, max_size: int = 10, min_gain: float = 1e-3) -> tuple[list[int], list[float]]:
+def choose_R(o_reduced: torch.Tensor, candidates: Sequence[int], refused: np.ndarray, max_size: int = 10, min_gain: float = 0.01) -> tuple[list[int], list[float]]:
     chosen: list[int] = []
     aucs: list[float] = []
     current = 0.5

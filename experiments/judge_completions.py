@@ -11,7 +11,7 @@ Output: data/judgments/<model>/<split>/<tag>.json (no completion text). The last
 import argparse
 import time
 
-from nullwalk.data import load_split
+from nullwalk.data import load_examples
 from nullwalk.generate import completions_path
 from nullwalk.generate import load as load_completions
 from nullwalk.judge import judge, judgments_path, load_judge, save
@@ -34,7 +34,7 @@ def main() -> None:
 
     start = time.time()
     completions = load_completions(completions_path(args.model, args.split, args.tag))[: args.limit]
-    instructions = {e.id: e.instruction for e in load_split(args.split)}
+    instructions = {e.id: e.instruction for e in load_examples(args.split)}
 
     judge_model, judge_tokenizer = load_judge(device=args.device)
 

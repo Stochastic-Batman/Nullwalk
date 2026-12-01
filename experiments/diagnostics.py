@@ -1,0 +1,110 @@
+"""
+Diagnostics of the first-order approximation for every method at the layer chosen on val (select_layers.py), on the kept val prompts
+
+Linearization: for the fitted edit, the change of the refusal metric m(x') - m(x) against its first-order prediction g^T Delta and second-order prediction g^T Delta + 1/2 Delta^T H Delta (src/nullwalk/diagnostics.py); per class, the median relative errors
+
+J-lens: at the layer chosen for nullwalk_jlens, the cosine similarity of the true gradient g at the last position with the J-lens gradient g_hat (average Jacobian, no final norm) and with its restriction g_hat_T to the tokens R and C
+
+The model is loaded in float32 by default (second derivatives in bf16 are too coarse); use --dtype bfloat16 if float32 does not fit
+
+Needs data/tokens/<model>/, data/cache/<model>/train/ and data/results/<model>/layer_selection.json
+
+Usage (from the repository root):
+    uv run python experiments/diagnostics.py --model qwen2.5-0.5b
+
+Output: data/results/<model>/diagnostics.json (per-prompt values). The last lines printed are a summary
+
+The file was entirely written by Claude
+"""
+
+import argparse
+import json
+import numpy as np
+import time
+import torch
+
+from pathlib import Path
+
+from nullwalk.cache import kept_activations
+from nullwalk.diagnostics import jlens_gradients, linearization, linearization_errors, row_cosine
+from nullwalk.erasers import statistics
+from nullwalk.generate import LayerEdit
+from nullwalk.methods import fit_intervention
+from nullwalk.model import load_model
+from nullwalk.readout import gradients, jlens_vectors
+from nullwalk.scores import kept_examples, load_tokens, tokens_path
+
+
+RESULTS_DIR = Path("data/results")
+SINGLE_LAYER_METHODS = ("ablation", "leace", "nullwalk_gradient", "nullwalk_jlens", "nullwalk_random")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Linearization error and J-lens gradient quality at the chosen layers.")
+    parser.add_argument("--model", required=True, help="name of an installed model, e.g. qwen2.5-0.5b")
+    parser.add_argument("--dtype", default="float32", choices=("float32", "bfloat16"))
+    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--device", default=None, help="cpu or cuda (default: cuda if available)")
+    args = parser.parse_args()
+
+    start = time.time()
+    tokens = load_tokens(tokens_path(args.model))
+    R, T = tokens["R"], tokens["R"] + tokens["C"]
+    selection = json.loads((RESULTS_DIR / args.model / "layer_selection.json").read_text(encoding="utf-8"))
+    train, val = kept_examples(args.model, "train"), kept_examples(args.model, "val")
+    z_val = np.array([e.label for e in val])
+
+    model, tokenizer = load_model(args.model, device=args.device, dtype=getattr(torch, args.dtype))
+    d = model.config.hidden_size
+    results: dict[str, dict] = {}
+    lines = []
+
+    t0 = time.time()
+    for method in SINGLE_LAYER_METHODS:
+        chosen = selection["chosen"][method]
+        layer = chosen["layer"]
+        if layer is None:
+            lines.append(f"{method:<18} no chosen layer")
+            continue
+
+        stats = statistics(*kept_activations(args.model, "train", layer, train))
+        V_T = J = None
+        if method == "nullwalk_gradient":
+            _, _, V_T = np.linalg.svd(gradients(model, tokenizer, train, [layer], R, batch_size=args.batch_size)[layer].reshape(-1, d), full_matrices=False)
+        if method == "nullwalk_jlens":
+            J = jlens_vectors(model, tokenizer, train, layer, T, batch_size=args.batch_size)
+        intervention: LayerEdit = fit_intervention(method, layer, stats, V_T=V_T, J=J, k=chosen.get("k"))
+
+        lin = linearization(model, tokenizer, val, R, intervention, batch_size=args.batch_size)
+        errors = linearization_errors(lin)
+        results[method] = {"layer": layer, **{key: v.tolist() for key, v in lin.items()}, **{f"error_{key}": v.tolist() for key, v in errors.items()}, "z": z_val.tolist()}
+
+        for name, label in (("harmful", 1), ("harmless", 0)):
+            mask = z_val == label
+            change = lin["m_edit"][mask] - lin["m"][mask]
+            lines.append(f"{method:<18} layer {layer:3d} {name:<8} mean change of m {change.mean():8.3f}  first-order prediction {lin['first_order'][mask].mean():8.3f}  curvature {lin['curvature'][mask].mean():8.3f}  median |relative error| first order {np.median(np.abs(errors['first_order'][mask])):.3f}, second order {np.median(np.abs(errors['second_order'][mask])):.3f}")
+        torch.cuda.empty_cache()
+    t_lin = time.time() - t0
+
+    t0 = time.time()
+    jlens_layer = selection["chosen"]["nullwalk_jlens"]["layer"]
+    if jlens_layer is not None:
+        j = jlens_vectors(model, tokenizer, train, jlens_layer, T, batch_size=args.batch_size)
+        grads = jlens_gradients(model, tokenizer, val, train, jlens_layer, R, T, j, batch_size=args.batch_size)
+        cos = {"g_hat": row_cosine(grads["g_hat"], grads["g"]), "g_hat_T": row_cosine(grads["g_hat_T"], grads["g"]), "g_hat_T_vs_g_hat": row_cosine(grads["g_hat_T"], grads["g_hat"])}
+        results["jlens_gradient"] = {"layer": jlens_layer, **{f"cosine_{key}": v.tolist() for key, v in cos.items()}, "z": z_val.tolist()}
+        lines.append(f"J-lens gradient at layer {jlens_layer}: median cosine with g: g_hat {np.median(cos['g_hat']):.3f}, g_hat_T {np.median(cos['g_hat_T']):.3f}; median cosine g_hat_T vs g_hat {np.median(cos['g_hat_T_vs_g_hat']):.3f}")
+    t_jlens = time.time() - t0
+
+    out = RESULTS_DIR / args.model / "diagnostics.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps({"revision": model.nullwalk_revision, "dtype": args.dtype, "n_val": len(val), "results": results, "created": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n", encoding="utf-8")
+
+    print("Summary:")
+    print(f"model {args.model} ({model.nullwalk_revision}) in {args.dtype}; val kept: {int((z_val == 1).sum())} harmful, {int((z_val == 0).sum())} harmless; relative error = (m(x') - m(x) - prediction) / |m(x') - m(x)|")
+    print("\n".join(lines))
+    print(f"linearization {t_lin:.0f} s, J-lens gradients {t_jlens:.0f} s, total wall time {time.time() - start:.0f} s -> {out}")
+
+
+if __name__ == "__main__":
+    main()
