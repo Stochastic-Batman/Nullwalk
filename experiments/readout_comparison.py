@@ -72,6 +72,8 @@ def main() -> None:
     T = tokens["R"] + tokens["C"]
     train, val = kept_examples(args.model, "train"), kept_examples(args.model, "val")
     both_val_classes = {e.label for e in val} == {0, 1}  # otherwise delta_val does not exist
+    if {e.label for e in train} != {0, 1}:
+        raise SystemExit(f"train keeps {sum(e.label == 1 for e in train)} harmful and {sum(e.label == 0 for e in train)} harmless prompts after the refusal-metric filter; fitting needs both")
 
     # torch part: gradients on train and val, J-lens vectors on train
     model, tokenizer = load_model(args.model, device=args.device)

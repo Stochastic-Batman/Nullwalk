@@ -62,6 +62,8 @@ def main() -> None:
     comparison = json.loads((RESULTS_DIR / args.model / "readout_comparison.json").read_text(encoding="utf-8"))
     train, val = kept_examples(args.model, "train"), kept_examples(args.model, "val")
     harmful, harmless = [e for e in val if e.label == 1], [e for e in val if e.label == 0]
+    if {e.label for e in train} != {0, 1}:
+        raise SystemExit(f"train keeps {sum(e.label == 1 for e in train)} harmful and {sum(e.label == 0 for e in train)} harmless prompts after the refusal-metric filter; fitting needs both")
     if not harmful or not harmless:
         raise SystemExit(f"val keeps {len(harmful)} harmful and {len(harmless)} harmless prompts after the refusal-metric filter; the rule needs both")
 
