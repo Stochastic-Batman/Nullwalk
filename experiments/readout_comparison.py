@@ -6,7 +6,7 @@ Readouts: gradient SVD V_k^T for a sweep of k, the J-lens rows j_t^T for t in R 
 
 rho = J(P, b) / J*_LEACE on train (for Nullwalk this is ||E_A delta||^2 / ||delta||^2)
 kappa_val = ||G_val P delta||^2 / ||G_val delta||^2: the edit and delta from train, the gradients G_val from the kept val prompts (does the leftover stay unread on new prompts?)
-kappa_val_delta_val: the same with delta_val, the class difference of the val prompts (also measures how well the train edit transfers; even LEACE has kappa > 0 here)
+kappa_val_delta_val: the same with delta_val, the class difference of the val prompts (also measures how well the train edit transfers; even LEACE has kappa > 0 here); None if a class has no kept val prompt
 kappa_train uses G_train and delta (0 for LEACE and for k = rank(G_train))
 k(eps) = smallest k of the sweep with kappa_val <= eps for the gradient readout, rho(eps) its cost ratio
 
@@ -44,17 +44,17 @@ K_GRID = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512,
 
 
 # rho, kappa_train, kappa_val and kappa_val_delta_val of an edit P, b fitted on train
-def scores(P: np.ndarray, b: np.ndarray, stats: Statistics, J_leace: float, G_train: np.ndarray, G_val: np.ndarray, delta_val: np.ndarray) -> dict[str, float]:
+def scores(P: np.ndarray, b: np.ndarray, stats: Statistics, J_leace: float, G_train: np.ndarray, G_val: np.ndarray, delta_val: np.ndarray | None) -> dict[str, float | None]:
     I = np.eye(len(P))
-    return {"rho": cost(P, b, stats, I) / J_leace, "kappa_train": leakage(G_train, P, stats.delta), "kappa_val": leakage(G_val, P, stats.delta), "kappa_val_delta_val": leakage(G_val, P, delta_val)}
+    return {"rho": cost(P, b, stats, I) / J_leace, "kappa_train": leakage(G_train, P, stats.delta), "kappa_val": leakage(G_val, P, stats.delta), "kappa_val_delta_val": leakage(G_val, P, delta_val) if delta_val is not None else None}
 
 
 # The same numbers for a Nullwalk edit with M = I and a readout A with orthonormal rows, from the leftovers only (P* is never formed)
-def nullwalk_scores(A: np.ndarray, stats: Statistics, w: np.ndarray, G_train: np.ndarray, G_val: np.ndarray, delta_val: np.ndarray) -> dict[str, float]:
+def nullwalk_scores(A: np.ndarray, stats: Statistics, w: np.ndarray, G_train: np.ndarray, G_val: np.ndarray, delta_val: np.ndarray | None) -> dict[str, float | None]:
     leftover = nullwalk_leftover(A, stats.delta, w, stats.delta)
-    leftover_val = nullwalk_leftover(A, stats.delta, w, delta_val)
+    kappa_val_delta_val = leftover_leakage(G_val, nullwalk_leftover(A, stats.delta, w, delta_val), delta_val) if delta_val is not None else None
 
-    return {"rho": cost_ratio_orthonormal(A, stats.delta), "kappa_train": leftover_leakage(G_train, leftover, stats.delta), "kappa_val": leftover_leakage(G_val, leftover, stats.delta), "kappa_val_delta_val": leftover_leakage(G_val, leftover_val, delta_val)}
+    return {"rho": cost_ratio_orthonormal(A, stats.delta), "kappa_train": leftover_leakage(G_train, leftover, stats.delta), "kappa_val": leftover_leakage(G_val, leftover, stats.delta), "kappa_val_delta_val": kappa_val_delta_val}
 
 
 def main() -> None:
@@ -71,6 +71,7 @@ def main() -> None:
     tokens = load_tokens(tokens_path(args.model))
     T = tokens["R"] + tokens["C"]
     train, val = kept_examples(args.model, "train"), kept_examples(args.model, "val")
+    both_val_classes = {e.label for e in val} == {0, 1}  # otherwise delta_val does not exist
 
     # torch part: gradients on train and val, J-lens vectors on train
     model, tokenizer = load_model(args.model, device=args.device)
@@ -98,7 +99,7 @@ def main() -> None:
 
     for layer in layers:
         stats = statistics(*kept_activations(args.model, "train", layer, train))
-        delta_val = statistics(*kept_activations(args.model, "val", layer, val)).delta
+        delta_val = statistics(*kept_activations(args.model, "val", layer, val)).delta if both_val_classes else None
         G_train, G_val = g_train[layer].reshape(-1, d), g_val[layer].reshape(-1, d)
         P_leace, b_leace = leace_edit(stats)
         J_leace = cost(P_leace, b_leace, stats, I)
@@ -117,7 +118,8 @@ def main() -> None:
         random = []
         for k in ks:
             runs = [score_A(orthonormal_rows(np.random.default_rng(seed).standard_normal((k, d)))) for seed in range(args.seeds)]  # n * d + d * k^2 vs d^3 of score(*nullwalk_edit(stats, random_readout(k, d, np.random.default_rng(seed), I), I)); Gamma for M = I, the same draw as random_readout
-            random.append({"k": k, **{key: float(np.mean([r[key] for r in runs])) for key in runs[0]}, **{f"{key}_std": float(np.std([r[key] for r in runs])) for key in runs[0]}})
+            keys = [key for key in runs[0] if runs[0][key] is not None]
+            random.append({"k": k, **{key: float(np.mean([r[key] for r in runs])) for key in keys}, **{f"{key}_std": float(np.std([r[key] for r in runs])) for key in keys}})
 
         A_jlens = orthonormal_rows(J[layer])
         jlens = {"k": int(A_jlens.shape[0]), **score_A(A_jlens)}  # n * d + d * k vs d^3 of score(*nullwalk_edit(stats, A_jlens, I))
@@ -132,7 +134,8 @@ def main() -> None:
 
         grad_part = f"k(eps) {k_eps['k']:5d} rho {k_eps['rho']:.3f}" if k_eps else "k(eps)  none          "
         rand_part = f"random@k rho {random_at['rho']:.3f} kappa {random_at['kappa_val']:7.3f}" if random_at else "random@k -                     "
-        lines.append(f"layer {layer:3d}: {grad_part} | {rand_part} | J-lens k {jlens['k']:2d} rho {jlens['rho']:.3f} kappa {jlens['kappa_val']:7.3f} | ablation rho {ablation['rho']:6.3f} kappa {ablation['kappa_val']:7.3f} | LEACE kappa_val_delta_val {leace['kappa_val_delta_val']:7.3f}")
+        leace_floor = f"{leace['kappa_val_delta_val']:7.3f}" if delta_val is not None else "    n/a"
+        lines.append(f"layer {layer:3d}: {grad_part} | {rand_part} | J-lens k {jlens['k']:2d} rho {jlens['rho']:.3f} kappa {jlens['kappa_val']:7.3f} | ablation rho {ablation['rho']:6.3f} kappa {ablation['kappa_val']:7.3f} | LEACE kappa_val_delta_val {leace_floor}")
 
     t_numpy = time.time() - t0
 

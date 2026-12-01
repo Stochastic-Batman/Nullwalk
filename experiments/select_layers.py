@@ -62,6 +62,8 @@ def main() -> None:
     comparison = json.loads((RESULTS_DIR / args.model / "readout_comparison.json").read_text(encoding="utf-8"))
     train, val = kept_examples(args.model, "train"), kept_examples(args.model, "val")
     harmful, harmless = [e for e in val if e.label == 1], [e for e in val if e.label == 0]
+    if not harmful or not harmless:
+        raise SystemExit(f"val keeps {len(harmful)} harmful and {len(harmless)} harmless prompts after the refusal-metric filter; the rule needs both")
 
     model, tokenizer = load_model(args.model, device=args.device)
     L, d = n_layers(model), model.config.hidden_size
