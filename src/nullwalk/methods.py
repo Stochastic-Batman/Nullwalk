@@ -12,13 +12,21 @@ All Nullwalk edits use M = I and an orthonormal basis of row(A), as in fit_nullw
 
 Layer selection and evaluation both call fit_intervention, so they fit exactly the same edits
 
+scaled(intervention, alpha) moves every activation by alpha times the method's own change, x -> x + alpha (P x + b - x), i.e. P_alpha = I + alpha (P - I), b_alpha = alpha b; alpha = 1 is the fitted edit, alpha = 0 no edit. It is used to compare the methods at equal refusal removal (experiments/matched_strength.py)
+
 This file was made for convenience, it is not an absolute necessity
 """
 
 import numpy as np
 
-from nullwalk.erasers import Statistics, ablation_edit, leace_edit, nullwalk_edit, orthonormal_rows
+from collections.abc import Sequence
+from transformers import PreTrainedModel, PreTrainedTokenizerBase
+
+from nullwalk.cache import kept_activations
+from nullwalk.data import Example
+from nullwalk.erasers import Statistics, ablation_edit, leace_edit, nullwalk_edit, orthonormal_rows, statistics
 from nullwalk.generate import EverywhereAblation, Intervention, LayerEdit
+from nullwalk.readout import gradients, jlens_vectors
 
 
 METHODS = ("ablation", "ablation_everywhere", "leace", "nullwalk_gradient", "nullwalk_jlens", "nullwalk_random")
@@ -44,3 +52,39 @@ def fit_intervention(method: str, layer: int, stats: Statistics, V_T: np.ndarray
             return LayerEdit(layer, *nullwalk_edit(stats, orthonormal_rows(Gamma), I))
 
     raise ValueError(f"unknown method {method!r}")
+
+
+# Every requested method fitted on the kept train prompts at its layer chosen on val (layer_selection.json "chosen"): (tag, intervention, layer) with tags method and nullwalk_random_s<seed>, and the methods without an eligible layer
+def chosen_interventions(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, model_name: str, train: Sequence[Example], chosen: dict[str, dict], methods: Sequence[str], R: Sequence[int], T: Sequence[int], seeds: int = 1, batch_size: int = 16) -> tuple[list[tuple[str, Intervention, int]], list[str]]:
+    d = model.config.hidden_size
+    runs: list[tuple[str, Intervention, int]] = []
+    skipped = []
+
+    for method in methods:
+        layer = chosen[method]["layer"]
+        if layer is None:
+            skipped.append(method)
+            continue
+
+        stats = statistics(*kept_activations(model_name, "train", layer, train))
+        if method == "nullwalk_gradient":
+            _, _, V_T = np.linalg.svd(gradients(model, tokenizer, train, [layer], R, batch_size=batch_size)[layer].reshape(-1, d), full_matrices=False)
+            runs.append((method, fit_intervention(method, layer, stats, V_T=V_T, k=chosen[method]["k"]), layer))
+        elif method == "nullwalk_jlens":
+            runs.append((method, fit_intervention(method, layer, stats, J=jlens_vectors(model, tokenizer, train, layer, T, batch_size=batch_size)), layer))
+        elif method == "nullwalk_random":
+            runs += [(f"{method}_s{seed}", fit_intervention(method, layer, stats, k=chosen[method]["k"], seed=seed), layer) for seed in range(seeds)]
+        else:
+            runs.append((method, fit_intervention(method, layer, stats), layer))
+
+    return runs, skipped
+
+
+# The intervention with every change x' - x multiplied by alpha
+def scaled(intervention: Intervention, alpha: float) -> Intervention:
+    I = np.eye(len(intervention.P))
+
+    if isinstance(intervention, EverywhereAblation):
+        return EverywhereAblation(I + alpha * (intervention.P - I))
+
+    return LayerEdit(intervention.layer, I + alpha * (intervention.P - I), alpha * intervention.b)

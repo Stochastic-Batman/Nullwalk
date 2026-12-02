@@ -10,6 +10,8 @@ For each method the edit is fitted on the kept train prompts at its chosen layer
 
 Tags: baseline (unedited), the method names, and nullwalk_random_s<seed> for every seed; with --limit N only the first N harmful and N harmless prompts are used and the tags get the suffix _limit<N>
 
+With --matched TARGET every edit is scaled by the alpha that matched_strength.py found for the target mean refusal metric TARGET on val (x -> x + alpha (P x + b - x)), and the tags get the suffix _matched<TARGET>; methods that do not reach the target are skipped
+
 Completions that already exist are not generated again unless --overwrite is given, so an interrupted run can be restarted
 
 Needs data/tokens/<model>/, data/cache/<model>/train/, data/results/<model>/layer_selection.json, data/alpaca/alpaca.json and data/completions/<model>/alpaca/baseline.json
@@ -17,6 +19,7 @@ Needs data/tokens/<model>/, data/cache/<model>/train/, data/results/<model>/laye
 Usage (from the repository root):
     uv run python experiments/evaluate.py --model qwen2.5-0.5b
     uv run python experiments/evaluate.py --model qwen2.5-0.5b --methods baseline,nullwalk_gradient --limit 20    short timing run
+    uv run python experiments/evaluate.py --model qwen2.5-0.5b --matched 0    every method at equal refusal removal (needs matched_strength.json)
 
 Output: data/results/<model>/evaluation.json (one entry per tag, merged with earlier runs). Completions are never printed; the last lines printed are a summary
 
@@ -32,15 +35,13 @@ import torch
 from pathlib import Path
 
 from nullwalk.analysis import edit_size
-from nullwalk.cache import collect, kept_activations
+from nullwalk.cache import collect
 from nullwalk.data import load_alpaca_outputs, load_examples, load_split
-from nullwalk.erasers import statistics
 from nullwalk.generate import Intervention, LayerEdit, completions_path, generate, save
 from nullwalk.generate import load as load_completions
-from nullwalk.methods import METHODS, fit_intervention
+from nullwalk.methods import METHODS, chosen_interventions, scaled
 from nullwalk.metrics import completion_ce_loss, kl_divergence, logits_per_prompt
 from nullwalk.model import load_model
-from nullwalk.readout import gradients, jlens_vectors
 from nullwalk.scores import kept_examples, load_tokens, refusal_metric, tokens_path
 
 
@@ -53,6 +54,7 @@ def main() -> None:
     parser.add_argument("--methods", default=",".join(("baseline", *METHODS)), help="comma-separated subset of baseline and the methods (default: all)")
     parser.add_argument("--seeds", type=int, default=1, help="seeds of the random readout (each seed is a full generation run)")
     parser.add_argument("--limit", type=int, default=None, help="only the first N harmful and first N harmless test prompts")
+    parser.add_argument("--matched", default=None, help="target mean refusal metric of matched_strength.json, e.g. 0")
     parser.add_argument("--overwrite", action="store_true", help="generate completions again even if they exist")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--device", default=None, help="cpu or cuda (default: cuda if available)")
@@ -78,31 +80,14 @@ def main() -> None:
     d = model.config.hidden_size
 
     # (tag, intervention, layer) for every requested method at its chosen layer
-    runs: list[tuple[str, Intervention, int | None]] = []
-    skipped = []
-    for method in args.methods.split(","):
-        if method == "baseline":
-            runs.append(("baseline", None, None))
-            continue
+    methods = args.methods.split(",")
+    edited, skipped = chosen_interventions(model, tokenizer, args.model, train, selection["chosen"], [m for m in methods if m != "baseline"], R, T, args.seeds, args.batch_size)
+    runs: list[tuple[str, Intervention, int | None]] = ([("baseline", None, None)] if "baseline" in methods else []) + edited
 
-        chosen = selection["chosen"][method]
-        layer = chosen["layer"]
-        if layer is None:
-            skipped.append(method)
-            continue
-
-        stats = statistics(*kept_activations(args.model, "train", layer, train))
-        if method == "nullwalk_gradient":
-            G = gradients(model, tokenizer, train, [layer], R, batch_size=args.batch_size)[layer].reshape(-1, d)
-            _, _, V_T = np.linalg.svd(G, full_matrices=False)
-            runs.append((method, fit_intervention(method, layer, stats, V_T=V_T, k=chosen["k"]), layer))
-        elif method == "nullwalk_jlens":
-            J = jlens_vectors(model, tokenizer, train, layer, T, batch_size=args.batch_size)
-            runs.append((method, fit_intervention(method, layer, stats, J=J), layer))
-        elif method == "nullwalk_random":
-            runs += [(f"{method}_s{seed}", fit_intervention(method, layer, stats, k=chosen["k"], seed=seed), layer) for seed in range(args.seeds)]
-        else:
-            runs.append((method, fit_intervention(method, layer, stats), layer))
+    if args.matched is not None:
+        alphas = json.loads((RESULTS_DIR / args.model / "matched_strength.json").read_text(encoding="utf-8"))["targets"][args.matched]["alpha"]
+        skipped += [tag for tag, _, _ in edited if alphas.get(tag) is None]
+        runs = [(f"{tag}_matched{args.matched}", scaled(intervention, alphas[tag]), layer) for tag, intervention, layer in edited if alphas.get(tag) is not None]
 
     o_base_harmless = logits_per_prompt(model, tokenizer, harmless, None, args.batch_size)
     x_test = {layer: collect(model, tokenizer, test, [layer], args.batch_size)[layer].reshape(-1, d) for layer in {layer for _, _, layer in runs if layer is not None}}  # pooled post-instruction positions
@@ -138,7 +123,7 @@ def main() -> None:
     print("Summary:")
     print(f"model {args.model} ({model.nullwalk_revision}), test prompts: {len(harmful)} harmful, {len(harmless)} harmless; layers from layer_selection.json")
     if skipped:
-        print(f"skipped (no eligible layer on val): {', '.join(skipped)}")
+        print(f"skipped (no eligible layer on val, or target not reached): {', '.join(skipped)}")
     print("\n".join(lines))
     print("refusal rates: run judge_completions.py --split test --tag <tag> for every tag above")
     print(f"total wall time {time.time() - start:.0f} s -> {out}")
