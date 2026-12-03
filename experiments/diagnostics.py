@@ -9,8 +9,11 @@ The model is loaded in float32 by default (second derivatives in bf16 are too co
 
 Needs data/tokens/<model>/, data/cache/<model>/train/ and data/results/<model>/layer_selection.json
 
+With --methods only those methods are run (also the anchor variants <method>_mu0) and their results are merged into an existing diagnostics.json; the J-lens gradient part runs only if nullwalk_jlens is among them
+
 Usage (from the repository root):
     uv run python experiments/diagnostics.py --model qwen2.5-0.5b
+    uv run python experiments/diagnostics.py --model qwen2.5-0.5b --methods leace_mu0,nullwalk_gradient_mu0,nullwalk_jlens_mu0,nullwalk_random_mu0
 
 Output: data/results/<model>/diagnostics.json (per-prompt values). The last lines printed are a summary
 
@@ -42,6 +45,7 @@ SINGLE_LAYER_METHODS = ("ablation", "leace", "nullwalk_gradient", "nullwalk_jlen
 def main() -> None:
     parser = argparse.ArgumentParser(description="Linearization error and J-lens gradient quality at the chosen layers.")
     parser.add_argument("--model", required=True, help="name of an installed model, e.g. qwen2.5-0.5b")
+    parser.add_argument("--methods", default=",".join(SINGLE_LAYER_METHODS), help="comma-separated single-layer methods, also the _mu0 variants")
     parser.add_argument("--dtype", default="float32", choices=("float32", "bfloat16"))
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--device", default=None, help="cpu or cuda (default: cuda if available)")
@@ -60,7 +64,8 @@ def main() -> None:
     lines = []
 
     t0 = time.time()
-    for method in SINGLE_LAYER_METHODS:
+    methods = args.methods.split(",")
+    for method in methods:
         chosen = selection["chosen"][method]
         layer = chosen["layer"]
         if layer is None:
@@ -69,9 +74,9 @@ def main() -> None:
 
         stats = statistics(*kept_activations(args.model, "train", layer, train))
         V_T = J = None
-        if method == "nullwalk_gradient":
+        if method.removesuffix("_mu0") == "nullwalk_gradient":
             _, _, V_T = np.linalg.svd(gradients(model, tokenizer, train, [layer], R, batch_size=args.batch_size)[layer].reshape(-1, d), full_matrices=False)
-        if method == "nullwalk_jlens":
+        if method.removesuffix("_mu0") == "nullwalk_jlens":
             J = jlens_vectors(model, tokenizer, train, layer, T, batch_size=args.batch_size)
         intervention: LayerEdit = fit_intervention(method, layer, stats, V_T=V_T, J=J, k=chosen.get("k"))
 
@@ -88,7 +93,7 @@ def main() -> None:
 
     t0 = time.time()
     jlens_layer = selection["chosen"]["nullwalk_jlens"]["layer"]
-    if jlens_layer is not None:
+    if jlens_layer is not None and "nullwalk_jlens" in methods:
         j = jlens_vectors(model, tokenizer, train, jlens_layer, T, batch_size=args.batch_size)
         grads = jlens_gradients(model, tokenizer, val, train, jlens_layer, R, T, j, batch_size=args.batch_size)
         cos = {"g_hat": row_cosine(grads["g_hat"], grads["g"]), "g_hat_T": row_cosine(grads["g_hat_T"], grads["g"]), "g_hat_T_vs_g_hat": row_cosine(grads["g_hat_T"], grads["g_hat"])}
@@ -98,6 +103,8 @@ def main() -> None:
 
     out = RESULTS_DIR / args.model / "diagnostics.json"
     out.parent.mkdir(parents=True, exist_ok=True)
+    if out.is_file():
+        results = json.loads(out.read_text(encoding="utf-8"))["results"] | results
     out.write_text(json.dumps({"revision": model.nullwalk_revision, "dtype": args.dtype, "n_val": len(val), "results": results, "created": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n", encoding="utf-8")
 
     print("Summary:")

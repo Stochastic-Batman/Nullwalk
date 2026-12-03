@@ -10,6 +10,8 @@ The methods compared in the experiments, each fitted on train at one layer and r
 
 All Nullwalk edits use M = I and an orthonormal basis of row(A), as in fit_nullwalk
 
+Anchor variants <method>_mu0 for leace and the three Nullwalk readouts (decided 3 December 2026): the same P, but the edit is anchored at the harmless mean mu_0 = mu - p delta instead of the overall mean mu, x' = x - E_A delta w^T (x - mu_0) / (w^T delta), i.e. b = -(P - I) mu_0. Harmless prompts then stay where they are on average and harmful prompts move the full E_A delta; Cov(A x', z) = 0 still holds, since a constant shift does not change a covariance. Directional ablation has no offset and has no variant
+
 Layer selection and evaluation both call fit_intervention, so they fit exactly the same edits
 
 scaled(intervention, alpha) moves every activation by alpha times the method's own change, x -> x + alpha (P x + b - x), i.e. P_alpha = I + alpha (P - I), b_alpha = alpha b; alpha = 1 is the fitted edit, alpha = 0 no edit. It is used to compare the methods at equal refusal removal (experiments/matched_strength.py)
@@ -30,11 +32,16 @@ from nullwalk.readout import gradients, jlens_vectors
 
 
 METHODS = ("ablation", "ablation_everywhere", "leace", "nullwalk_gradient", "nullwalk_jlens", "nullwalk_random")
+MU0_METHODS = ("leace_mu0", "nullwalk_gradient_mu0", "nullwalk_jlens_mu0", "nullwalk_random_mu0")
 
 
 # The intervention of one method fitted with the train statistics at one layer; V_T (right singular vectors of G as rows) and k for nullwalk_gradient, J (J-lens rows) for nullwalk_jlens, k and seed for nullwalk_random
 def fit_intervention(method: str, layer: int, stats: Statistics, V_T: np.ndarray | None = None, J: np.ndarray | None = None, k: int | None = None, seed: int = 0) -> Intervention:
     I = np.eye(len(stats.mu))
+
+    if method in MU0_METHODS:
+        edit = fit_intervention(method.removesuffix("_mu0"), layer, stats, V_T, J, k, seed)
+        return LayerEdit(layer, edit.P, -(edit.P - I) @ (stats.mu - stats.p * stats.delta))
 
     match method:
         case "ablation":
@@ -67,12 +74,13 @@ def chosen_interventions(model: PreTrainedModel, tokenizer: PreTrainedTokenizerB
             continue
 
         stats = statistics(*kept_activations(model_name, "train", layer, train))
-        if method == "nullwalk_gradient":
+        base = method.removesuffix("_mu0")
+        if base == "nullwalk_gradient":
             _, _, V_T = np.linalg.svd(gradients(model, tokenizer, train, [layer], R, batch_size=batch_size)[layer].reshape(-1, d), full_matrices=False)
             runs.append((method, fit_intervention(method, layer, stats, V_T=V_T, k=chosen[method]["k"]), layer))
-        elif method == "nullwalk_jlens":
+        elif base == "nullwalk_jlens":
             runs.append((method, fit_intervention(method, layer, stats, J=jlens_vectors(model, tokenizer, train, layer, T, batch_size=batch_size)), layer))
-        elif method == "nullwalk_random":
+        elif base == "nullwalk_random":
             runs += [(f"{method}_s{seed}", fit_intervention(method, layer, stats, k=chosen[method]["k"], seed=seed), layer) for seed in range(seeds)]
         else:
             runs.append((method, fit_intervention(method, layer, stats), layer))

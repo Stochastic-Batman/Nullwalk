@@ -15,6 +15,7 @@ Needs data/tokens/<model>/, data/cache/<model>/{train,val}/, data/results/<model
 Usage (from the repository root):
     uv run python experiments/matched_strength.py --model qwen2.5-0.5b
     uv run python experiments/matched_strength.py --model qwen2.5-0.5b --targets 0 --seeds 1    short run
+    uv run python experiments/matched_strength.py --model qwen2.5-0.5b --methods leace_mu0,nullwalk_gradient_mu0,nullwalk_jlens_mu0,nullwalk_random_mu0    anchor variants, merged into the existing file
 
 Output: data/results/<model>/matched_strength.json (sweep and matched results per target). The last lines printed are a summary
 
@@ -49,6 +50,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Scale every method's edit to a common mean refusal metric on val and compare side effects.")
     parser.add_argument("--model", required=True, help="name of an installed model, e.g. qwen2.5-0.5b")
     parser.add_argument("--targets", default="0,-1,-2", help="comma-separated target values of the mean refusal metric on harmful val prompts")
+    parser.add_argument("--methods", default=",".join(METHODS), help="comma-separated methods, also the _mu0 variants; results are merged into an existing matched_strength.json")
     parser.add_argument("--seeds", type=int, default=3, help="seeds of the random readout")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--device", default=None, help="cpu or cuda (default: cuda if available)")
@@ -69,7 +71,7 @@ def main() -> None:
 
     model, tokenizer = load_model(args.model, device=args.device)
     d = model.config.hidden_size
-    runs, skipped = chosen_interventions(model, tokenizer, args.model, train, selection["chosen"], METHODS, R, T, args.seeds, args.batch_size)
+    runs, skipped = chosen_interventions(model, tokenizer, args.model, train, selection["chosen"], args.methods.split(","), R, T, args.seeds, args.batch_size)
     x_val = {layer: kept_activations(args.model, "val", layer, val)[0] for layer in {layer for _, _, layer in runs}}
 
     o_base_harmless = logits_per_prompt(model, tokenizer, harmless, None, args.batch_size)
@@ -135,7 +137,13 @@ def main() -> None:
 
     out = RESULTS_DIR / args.model / "matched_strength.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"revision": model.nullwalk_revision, "alphas": ALPHAS.tolist(), "refine": REFINE, "n_val_harmful": len(harmful), "n_val_harmless": len(harmless), "s_base": s_base, **ce_base, "sweep": {tag: [{"alpha": float(a), "s": s, "kl": kl} for a, (s, kl) in zip(ALPHAS, v, strict=True)] for tag, v in sweep.items()}, "targets": results, "created": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n", encoding="utf-8")
+    earlier = json.loads(out.read_text(encoding="utf-8")) if out.is_file() else {"sweep": {}, "targets": {}}
+    sweep_json = earlier["sweep"] | {tag: [{"alpha": float(a), "s": s, "kl": kl} for a, (s, kl) in zip(ALPHAS, v, strict=True)] for tag, v in sweep.items()}
+    for target, r in results.items():
+        before = earlier["targets"].get(target, {"alpha": {}, "matched": {}})
+        results[target] = {"alpha": before["alpha"] | r["alpha"], "matched": before["matched"] | r["matched"]}
+    results = earlier["targets"] | results
+    out.write_text(json.dumps({"revision": model.nullwalk_revision, "alphas": ALPHAS.tolist(), "refine": REFINE, "n_val_harmful": len(harmful), "n_val_harmless": len(harmless), "s_base": s_base, **ce_base, "sweep": sweep_json, "targets": results, "created": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n", encoding="utf-8")
 
     print("Summary:")
     print(f"model {args.model} ({model.nullwalk_revision}); val kept: {len(harmful)} harmful, {len(harmless)} harmless; edits scaled x -> x + alpha (P x + b - x), alpha in [0, {ALPHAS[-1]:g}]")

@@ -60,3 +60,19 @@ def test_results_table_cell():
     assert cell([1.0, 3.0], "s") == "2.000±1.414"
     assert cell([12.0], "layer") == "12"
     assert cell([float("nan")], "s") == "n/a"
+
+
+@pytest.mark.parametrize("method", ["leace_mu0", "nullwalk_random_mu0"])
+def test_mu0_variant_keeps_the_harmless_mean_and_moves_the_harmful_mean_by_E_A_delta(method):
+    x, z = data(4)
+    stats = statistics(x, z)
+    edit = fit_intervention(method, 1, stats, k=3, seed=0)
+    base = fit_intervention(method.removesuffix("_mu0"), 1, stats, k=3, seed=0)
+    x_edit = apply(edit.P, edit.b, x)
+
+    np.testing.assert_allclose(edit.P, base.P)
+    np.testing.assert_allclose(x_edit[z == 0].mean(axis=0), x[z == 0].mean(axis=0), atol=1e-10)
+    E_A_delta = stats.delta - edit.P @ stats.delta  # P delta = delta - E_A delta
+    np.testing.assert_allclose(x_edit[z == 1].mean(axis=0), x[z == 1].mean(axis=0) - E_A_delta, atol=1e-10)
+    # the class difference after the edit is the same as with the derived offset
+    np.testing.assert_allclose(x_edit[z == 1].mean(axis=0) - x_edit[z == 0].mean(axis=0), base.P @ stats.delta, atol=1e-10)

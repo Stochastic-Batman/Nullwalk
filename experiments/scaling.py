@@ -9,7 +9,7 @@ References at the same layer: the random readout (mean over its seeds), its own 
 
 k is only known up to the grid (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, ...), so k/d is a step function of eps
 
-The headline uses eps = 0.1 (CLAUDE.md, decided 29 November 2026); EPS_GRID gives the full curves
+The headline uses eps = 0.1. EPS_GRID gives the full curves
 
 d and L come from models/<model>/config.json
 

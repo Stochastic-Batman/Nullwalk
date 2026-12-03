@@ -14,11 +14,13 @@ Methods:
 - nullwalk_gradient: A = V_k^T with k = k(eps) of that layer from readout_comparison.py (skipped where k(eps) does not exist)
 - nullwalk_jlens: A = the J-lens rows for R and C
 - nullwalk_random: A = Gamma with the same k as nullwalk_gradient, KL and s averaged over the seeds
+- with --methods, any subset, including the anchor variants <method>_mu0 (methods.py); the results are merged into an existing layer_selection.json, so other methods keep their entries
 
 Needs data/tokens/<model>/ (choose_tokens.py), data/cache/<model>/{train,val}/ (cache_activations.py) and data/results/<model>/readout_comparison.json
 
 Usage (from the repository root):
     uv run python experiments/select_layers.py --model qwen2.5-0.5b
+    uv run python experiments/select_layers.py --model qwen2.5-0.5b --methods leace_mu0,nullwalk_gradient_mu0,nullwalk_jlens_mu0,nullwalk_random_mu0
 
 Output: data/results/<model>/layer_selection.json (every layer and method, and the chosen layers). The last lines printed are a summary
 
@@ -52,6 +54,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Choose the layer of every method on val with the refusal paper's rule.")
     parser.add_argument("--model", required=True, help="name of an installed model, e.g. qwen2.5-0.5b")
     parser.add_argument("--layers", default=None, help="comma-separated layers 1..L (default: all)")
+    parser.add_argument("--methods", default=",".join(METHODS), help="comma-separated methods, also the _mu0 variants (default: the methods without variants)")
     parser.add_argument("--seeds", type=int, default=3, help="seeds of the random readout")
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--device", default=None, help="cpu or cuda (default: cuda if available)")
@@ -89,7 +92,8 @@ def main() -> None:
         return {"kl": float(kl.mean()), "s": float(s_o.mean()), **size}
 
     t0 = time.time()
-    per_layer: dict[str, dict[int, dict]] = {m: {} for m in METHODS}
+    methods = args.methods.split(",")
+    per_layer: dict[str, dict[int, dict]] = {m: {} for m in methods}
 
     for layer in layers:
         stats = statistics(*kept_activations(args.model, "train", layer, train))
@@ -98,13 +102,15 @@ def main() -> None:
 
         _, _, V_T = np.linalg.svd(g_train[layer].reshape(-1, d), full_matrices=False)
 
-        for method in ("ablation", "ablation_everywhere", "leace", "nullwalk_jlens"):
-            per_layer[method][layer] = evaluate(fit_intervention(method, layer, stats, J=J[layer]), x_val)
-
-        if k_eps is not None:
-            per_layer["nullwalk_gradient"][layer] = {**evaluate(fit_intervention("nullwalk_gradient", layer, stats, V_T=V_T, k=k_eps), x_val), "k": k_eps}
-            runs = [evaluate(fit_intervention("nullwalk_random", layer, stats, k=k_eps, seed=seed), x_val) for seed in range(args.seeds)]
-            per_layer["nullwalk_random"][layer] = {key: float(np.mean([r[key] for r in runs])) for key in runs[0]} | {"k": k_eps, "seeds": args.seeds}
+        for method in methods:
+            base = method.removesuffix("_mu0")
+            if base in ("ablation", "ablation_everywhere", "leace", "nullwalk_jlens"):
+                per_layer[method][layer] = evaluate(fit_intervention(method, layer, stats, J=J[layer]), x_val)
+            elif k_eps is not None and base == "nullwalk_gradient":
+                per_layer[method][layer] = {**evaluate(fit_intervention(method, layer, stats, V_T=V_T, k=k_eps), x_val), "k": k_eps}
+            elif k_eps is not None and base == "nullwalk_random":
+                runs = [evaluate(fit_intervention(method, layer, stats, k=k_eps, seed=seed), x_val) for seed in range(args.seeds)]
+                per_layer[method][layer] = {key: float(np.mean([r[key] for r in runs])) for key in runs[0]} | {"k": k_eps, "seeds": args.seeds}
 
         torch.cuda.empty_cache()
 
@@ -118,6 +124,9 @@ def main() -> None:
 
     out = RESULTS_DIR / args.model / "layer_selection.json"
     out.parent.mkdir(parents=True, exist_ok=True)
+    if out.is_file():
+        earlier = json.loads(out.read_text(encoding="utf-8"))
+        chosen, per_layer = earlier["chosen"] | chosen, earlier["per_layer"] | per_layer
     settings = {"kl_threshold": KL_THRESHOLD, "prune_layer_share": PRUNE_LAYER_SHARE, "max_layer_exclusive": max_layer, "seeds": args.seeds, "M": "I", "k_from": "readout_comparison.json k_eps"}
     out.write_text(json.dumps({"revision": model.nullwalk_revision, "settings": settings, "n_val_harmful": len(harmful), "n_val_harmless": len(harmless), "s_base": float(s_base.mean()), "chosen": chosen, "per_layer": per_layer, "created": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n", encoding="utf-8")
 
