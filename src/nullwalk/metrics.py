@@ -84,11 +84,14 @@ def completion_ce_loss(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBas
         with torch.no_grad(), edits(model, layer_edits):
             o = model(input_ids=input_ids.to(device), attention_mask=attention_mask.to(device), logits_to_keep=K, use_cache=False).logits
 
-        log_p = torch.log_softmax(o[:, :-1, :].double(), dim=-1).cpu()
-        targets = input_ids[:, length - K + 1 :]
-        token_nll = -log_p.gather(-1, targets.unsqueeze(-1)).squeeze(-1)
-        nll += float(token_nll[is_target].sum())
+        # one row at a time: the log-probabilities of a whole batch over |V| need several GB for long completions
+        targets = input_ids[:, length - K + 1 :].to(device)
+        for r in range(len(prompts)):
+            log_p = torch.log_softmax(o[r, :-1, :].double(), dim=-1)
+            token_nll = -log_p.gather(-1, targets[r].unsqueeze(-1)).squeeze(-1)
+            nll += float(token_nll[is_target[r].to(device)].sum())
         n_tokens += int(is_target.sum())
+        del o
 
     return nll / n_tokens
 
