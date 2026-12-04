@@ -3,6 +3,8 @@ Diagnostics of the first-order approximation for every method at the layer chose
 
 Linearization: for the fitted edit, the change of the refusal metric m(x') - m(x) against its first-order prediction g^T Delta and second-order prediction g^T Delta + 1/2 Delta^T H Delta (src/nullwalk/diagnostics.py); per class, the median relative errors
 
+Leakage under the edit: kappa = ||G P delta||^2 / ||G delta||^2 with the gradients G of the kept val prompts at the unedited activations (as kappa_val of readout_comparison.py: P and delta from train) and kappa' with the gradients G' at the edited activations x' = P x + b; kappa' >> kappa means the readout drifts under the edit, which is the case for the path-averaged readout
+
 J-lens: at the layer chosen for nullwalk_jlens, the cosine similarity of the true gradient g at the last position with the J-lens gradient g_hat (average Jacobian, no final norm) and with its restriction g_hat_T to the tokens R and C
 
 The model is loaded in float32 by default (second derivatives in bf16 are too coarse); use --dtype bfloat16 if float32 does not fit
@@ -28,8 +30,9 @@ import torch
 
 from pathlib import Path
 
+from nullwalk.analysis import leakage
 from nullwalk.cache import kept_activations
-from nullwalk.diagnostics import jlens_gradients, linearization, linearization_errors, row_cosine
+from nullwalk.diagnostics import edited_gradients, jlens_gradients, linearization, linearization_errors, row_cosine
 from nullwalk.erasers import statistics
 from nullwalk.generate import LayerEdit
 from nullwalk.methods import fit_intervention
@@ -82,12 +85,16 @@ def main() -> None:
 
         lin = linearization(model, tokenizer, val, R, intervention, batch_size=args.batch_size)
         errors = linearization_errors(lin)
-        results[method] = {"layer": layer, **{key: v.tolist() for key, v in lin.items()}, **{f"error_{key}": v.tolist() for key, v in errors.items()}, "z": z_val.tolist()}
+        G = gradients(model, tokenizer, val, [layer], R, batch_size=args.batch_size)[layer].reshape(-1, d).astype(np.float64)
+        G_edit = edited_gradients(model, tokenizer, val, R, intervention, batch_size=args.batch_size).reshape(-1, d).astype(np.float64)
+        kappa, kappa_edit = leakage(G, intervention.P, stats.delta), leakage(G_edit, intervention.P, stats.delta)
+        results[method] = {"layer": layer, **{key: v.tolist() for key, v in lin.items()}, **{f"error_{key}": v.tolist() for key, v in errors.items()}, "kappa_val": kappa, "kappa_val_edited": kappa_edit, "z": z_val.tolist()}
 
         for name, label in (("harmful", 1), ("harmless", 0)):
             mask = z_val == label
             change = lin["m_edit"][mask] - lin["m"][mask]
             lines.append(f"{method:<18} layer {layer:3d} {name:<8} mean change of m {change.mean():8.3f}  first-order prediction {lin['first_order'][mask].mean():8.3f}  curvature {lin['curvature'][mask].mean():8.3f}  median |relative error| first order {np.median(np.abs(errors['first_order'][mask])):.3f}, second order {np.median(np.abs(errors['second_order'][mask])):.3f}")
+        lines.append(f"{method:<18} layer {layer:3d} leakage kappa_val {kappa:.4f} at x, kappa' {kappa_edit:.4f} at x' = P x + b")
         torch.cuda.empty_cache()
     t_lin = time.time() - t0
 
@@ -108,9 +115,9 @@ def main() -> None:
     out.write_text(json.dumps({"revision": model.nullwalk_revision, "dtype": args.dtype, "n_val": len(val), "results": results, "created": time.strftime("%Y-%m-%d %H:%M:%S")}) + "\n", encoding="utf-8")
 
     print("Summary:")
-    print(f"model {args.model} ({model.nullwalk_revision}) in {args.dtype}; val kept: {int((z_val == 1).sum())} harmful, {int((z_val == 0).sum())} harmless; relative error = (m(x') - m(x) - prediction) / |m(x') - m(x)|")
+    print(f"model {args.model} ({model.nullwalk_revision}) in {args.dtype}; val kept: {int((z_val == 1).sum())} harmful, {int((z_val == 0).sum())} harmless; relative error = (m(x') - m(x) - prediction) / |m(x') - m(x)|; kappa = ||G P delta||^2 / ||G delta||^2 on val, G at x or at x'")
     print("\n".join(lines))
-    print(f"linearization {t_lin:.0f} s, J-lens gradients {t_jlens:.0f} s, total wall time {time.time() - start:.0f} s -> {out}")
+    print(f"linearization and leakage {t_lin:.0f} s, J-lens gradients {t_jlens:.0f} s, total wall time {time.time() - start:.0f} s -> {out}")
 
 
 if __name__ == "__main__":

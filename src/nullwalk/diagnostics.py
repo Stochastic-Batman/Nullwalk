@@ -8,6 +8,8 @@ The readout A comes from gradients at the unedited activations, so "the leftover
 
 Prompts in a batch do not interact, so sums over the batch give every prompt's own gradient and Hessian-vector product
 
+Leakage at the edited point: kappa = ||G P delta||^2 / ||G delta||^2 uses the gradients G at the unedited activations; kappa' is the same with the gradients G' taken at the edited activations x' = P x + b (with respect to x', which is what the later blocks read). If kappa' is much larger than kappa, the directions the model reads move under the edit, and a readout from gradients along the path (path-averaged readout) would be needed
+
 Double backward needs the math kernel of scaled_dot_product_attention (the fused CUDA kernels have no second derivative), hence sdpa_kernel(SDPBackend.MATH)
 
 J-lens gradient: the J-lens replaces the downstream Jacobian of prompt i by the average Jacobian J_l = E_j[d h^(L)_T / d h^(l)_T] over the train prompts and drops the final norm, so the refusal-metric gradient at the last position becomes g_hat_i = J_l^T W_U^T c_i with c_i = ds/do (without EPS: c_t = p_t / pi_R for t in R and -p_t / (1 - pi_R) otherwise)
@@ -30,6 +32,7 @@ from transformers import PreTrainedModel, PreTrainedTokenizerBase
 from nullwalk.data import Example, batches, tokenize
 from nullwalk.generate import LayerEdit, edits
 from nullwalk.model import last_logits, leaf, n_layers, record, unembedding
+from nullwalk.readout import gradients
 from nullwalk.scores import EPS, refusal_metric
 
 
@@ -61,6 +64,12 @@ def linearization(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, ex
         out["curvature"].append(0.5 * (H_Delta * Delta).sum(dim=(1, 2)).double().cpu().numpy())
 
     return {key: np.concatenate(v) for key, v in out.items()}
+
+
+# g'_{i, tau} at the post-instruction positions with the edit active: the edit hook is registered before the leaf of gradients(), so the gradient is taken with respect to the edited activations x'; shape (n, n_post, d)
+def edited_gradients(model: PreTrainedModel, tokenizer: PreTrainedTokenizerBase, examples: Sequence[Example], R: Sequence[int], layer_edit: LayerEdit, batch_size: int = 8) -> np.ndarray:
+    with edits(model, layer_edit):
+        return gradients(model, tokenizer, examples, [layer_edit.layer], R, batch_size)[layer_edit.layer]
 
 
 # Relative errors of the first- and second-order predictions of m(x') - m(x), per prompt

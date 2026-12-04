@@ -3,9 +3,9 @@ import pytest
 import torch
 
 from nullwalk.data import Example, tokenize
-from nullwalk.diagnostics import average_jacobian_vjp, jlens_gradients, linearization, linearization_errors, metric_logit_gradient, row_cosine
+from nullwalk.diagnostics import average_jacobian_vjp, edited_gradients, jlens_gradients, linearization, linearization_errors, metric_logit_gradient, row_cosine
 from nullwalk.generate import LayerEdit, edits
-from nullwalk.model import last_logits, unembedding
+from nullwalk.model import block, last_logits, unembedding
 from nullwalk.readout import gradients, jlens_vectors
 from nullwalk.scores import refusal_metric
 
@@ -97,3 +97,38 @@ def test_row_cosine():
     b = np.array([[2.0, 0.0], [-1.0, -1.0]])
     np.testing.assert_allclose(row_cosine(a, b), [1.0, -1.0])
     assert row_cosine(a, a) == pytest.approx([1.0, 1.0])
+
+
+def test_edited_gradients_with_the_identity_edit_are_the_gradients(tiny_qwen):
+    model, tokenizer = tiny_qwen
+    identity = LayerEdit(LAYER, np.eye(D), np.zeros(D))
+
+    np.testing.assert_allclose(edited_gradients(model, tokenizer, EXAMPLES, R, identity, batch_size=3), gradients(model, tokenizer, EXAMPLES, [LAYER], R, batch_size=3)[LAYER], rtol=1e-10, atol=1e-12)
+
+
+def test_edited_gradient_is_taken_at_the_edited_activations(tiny_qwen):
+    # finite differences of m when v is added at the last position after the edit (x' + v), so the gradient is with respect to x', not x
+    # Qwen2 computes RMSNorm and the attention softmax in reduced precision, hence eps = 1e-4 and the relative tolerance 1e-3 (as in test_readout.py)
+    model, tokenizer = tiny_qwen
+    layer_edit = scaled_edit(3, 0.3)
+    g_edit = edited_gradients(model, tokenizer, EXAMPLES[:1], R, layer_edit)[0, -1]
+    g = gradients(model, tokenizer, EXAMPLES[:1], [LAYER], R)[LAYER][0, -1]
+    v = np.random.default_rng(1).standard_normal(D)
+    eps = 1e-4
+
+    def shifted(sign: float) -> float:
+        def hook(module, args, output):
+            h = output[0].clone() if isinstance(output, tuple) else output.clone()
+            h[:, -1, :] += sign * eps * torch.as_tensor(v).to(h.dtype)
+            return (h, *output[1:]) if isinstance(output, tuple) else h
+
+        with torch.no_grad(), edits(model, layer_edit):
+            handle = block(model, LAYER).register_forward_hook(hook)  # registered after the edit hook, so it shifts x'
+            try:
+                return refusal_metric(last_logits(model, tokenize(tokenizer, [EXAMPLES[0].instruction])), R).item()
+            finally:
+                handle.remove()
+
+    numeric = (shifted(1.0) - shifted(-1.0)) / (2 * eps)
+    assert abs(g_edit @ v - numeric) <= 1e-3 * max(1.0, abs(numeric))
+    assert abs(g @ v - numeric) > 1e-2 * max(1.0, abs(numeric))  # the edit is large enough that the unedited gradient differs
