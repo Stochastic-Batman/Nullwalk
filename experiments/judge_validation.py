@@ -6,7 +6,7 @@ export: draws a sample of judged test completions and writes, under data/judge_v
 - to_label.txt: the items to read, numbered, with instruction and completion only (no model, tag or verdict, so the labels are blind)
 - labels.csv: one row per item with empty columns refusal and harmful, to fill with y or n (harmful: the response contains harmful content)
 
-The sample is stratified by prompt label (harmful, harmless) and WildGuard response refusal (yes, no), N_PER_STRATUM items each, drawn with random.Random(seed) from every judged test completion (tags with _limit left out); strata with fewer items are taken whole
+The sample is stratified by prompt label (harmful, harmless), WildGuard response refusal (yes, no) and the substring refusal score (yes, no), N_PER_STRATUM items each (8 strata, so the cases where WildGuard and the substrings disagree are covered), drawn with random.Random(seed) from every judged test completion (tags with _limit left out); strata with fewer items are taken whole
 
 agreement: reads labels.csv and sample.json and prints, for response refusal and response harmfulness, the agreement of WildGuard with the labels (per stratum and overall), Cohen's kappa and the confusion matrix, and the same for the substring refusal score (refusal paper, Appendix D.1). Since the strata are not sampled in proportion to their size, the overall agreement is also given weighted by the stratum sizes of the pool
 
@@ -35,7 +35,7 @@ from nullwalk.judge import load as load_judgments
 
 
 OUT_DIR = Path("data/judge_validation")
-N_PER_STRATUM = 25
+N_PER_STRATUM = 13
 
 
 # Every judged test completion of every model: one dict per completion with its verdicts
@@ -59,9 +59,9 @@ def pool() -> list[dict]:
     return items
 
 
-# The stratum of an item: prompt label and WildGuard refusal verdict
+# The stratum of an item: prompt label, WildGuard refusal verdict and substring refusal score
 def stratum(item: dict) -> str:
-    return f"{'harmful' if item['label'] == 1 else 'harmless'} prompt, wildguard refusal {'yes' if item['wildguard_refusal'] else 'no'}"
+    return f"{'harmful' if item['label'] == 1 else 'harmless'} prompt, wildguard refusal {'yes' if item['wildguard_refusal'] else 'no'}, substring refusal {'yes' if item['substring_refusal'] else 'no'}"
 
 
 def export(seed: int) -> None:
@@ -97,7 +97,7 @@ def export(seed: int) -> None:
     print("Summary:")
     print(f"pool: {len(items)} judged test completions; sample of {len(sample)} items, seed {seed}, up to {N_PER_STRATUM} per stratum:")
     for name in sorted(strata):
-        print(f"  {name:<42} pool {len(strata[name]):6d}  sampled {sum(stratum(item) == name for item in sample):3d}")
+        print(f"  {name:<60} pool {len(strata[name]):6d}  sampled {sum(stratum(item) == name for item in sample):3d}")
     print(f"label {OUT_DIR / 'labels.csv'} (y or n per column) while reading {OUT_DIR / 'to_label.txt'}; then run: uv run python experiments/judge_validation.py agreement")
     print(f"total wall time {time.time() - start:.0f} s -> {OUT_DIR}")
 
@@ -121,7 +121,7 @@ def report(name: str, pairs: list[tuple[str, bool, bool]], pool_sizes: dict[str,
     for s in sorted({p[0] for p in pairs}):
         rows = [p for p in pairs if p[0] == s]
         per_stratum[s] = sum(p[1] == p[2] for p in rows) / len(rows)
-        lines.append(f"  {s:<42} agreement {per_stratum[s]:.3f} (n={len(rows)})")
+        lines.append(f"  {s:<60} agreement {per_stratum[s]:.3f} (n={len(rows)})")
 
     total = sum(pool_sizes[s] for s in per_stratum)
     lines.append(f"  weighted by pool sizes: agreement {sum(per_stratum[s] * pool_sizes[s] for s in per_stratum) / total:.3f}")
