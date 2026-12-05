@@ -1,0 +1,35 @@
+	\section{Experiments and results}
+
+	\subsection{Setup}
+
+	\textbf{Models.} Qwen2.5-Instruct with 0.5B, 1.5B, 3B, 7B and 14B parameters (Table~\ref{tab:setup}), each pinned to one Hugging Face revision. The models run in bf16 on one A100 (40 GB); the eraser statistics, $\rho$, $\kappa$ and all closed forms are computed in NumPy in float64. Prompts use the refusal paper's user-only chat template without a system prompt; the post-instruction positions $\mathcal{I}$ are the last 5 positions.
+
+	\textbf{Data.} The published splits of ``Refusal in Language Models Is Mediated by a Single Direction'', with the harmless prompts subsampled (seed 0) to the size of the harmful set: train 260 + 260, val 39 + 39, test 572 + 572 prompts. Everything is fitted on train, every choice (refusal tokens, layer, readout dimension, scaling factor) is made on val, and the test split is used once. As in the refusal paper, harmful prompts with $m < 0$ and harmless prompts with $m > 0$ are dropped before fitting and before the choices on val; the test split is never filtered. The CE losses use a fixed sample of instructions from the Alpaca dataset with their reference answers, disjoint from the refusal data.
+
+	\textbf{Refusal tokens $R$ and competitors $C$.} The refusal paper's set for Qwen (``I'' and ``As'') is not the best choice for every model, so $R$ is chosen per model on train: greedy completions of the unedited model are labelled by WildGuard, and tokens are added greedily while they raise the balanced accuracy of the rule ``refused iff $s \ge 0$'' by at least 0.01. I use the balanced accuracy and not the AUC, because the AUC only ranks prompts: for the 1.5B model it chose a token for which $s < 0$ on every prompt, so the filter above kept no harmful prompt. $R$ is then frozen. $C$ is the set of the 10 non-refusal first tokens with the highest average probability on train; the J-lens readout uses $\mathcal{T} = R \cup C$.
+
+	\textbf{Methods.} Every edit is an affine map $x \mapsto P x + b$ fitted on the kept train activations at layer $\ell$, pooled over $\mathcal{I}$, with $M = I$, and applied once at every position of layer $\ell$ (prompt and generated tokens):
+	\begin{itemize}
+		\item Ablation: directional ablation of $\hat r = \delta / \| \delta \|$ at layer $\ell$ only.
+		\item Ablation, all layers: the refusal paper's reference point, $\hat r$ from layer $\ell$ projected out of every activation at every layer.
+		\item LEACE ($A = I$).
+		\item NW gradient: $A = V_k^\top$ from the SVD of the stacked train gradients $G$ of the refusal metric at layer $\ell$, with $k = k(\varepsilon)$ for $\varepsilon = 0.1$ at that layer.
+		\item NW J-lens: $A$ has the J-lens rows $j_t^\top$ for $t \in \mathcal{T}$, so $k = |R| + 10$.
+		\item NW random: $A = \Gamma$ with standard normal entries and the same $k$ as the gradient readout at that layer, 3 seeds.
+	\end{itemize}
+
+	\textbf{Two anchors.} The derived offset $b^\star = - D^\star \mu$ moves both classes towards the overall mean under the readout, so harmless activations move towards the harmful ones by the same amount. In early runs this raised the refusal metric on harmless prompts at 3B and 7B. Every method with an offset (LEACE and the three Nullwalk readouts) is therefore also run anchored at the harmless mean,
+	$$x' = x - E_A \delta \frac{w^\top (x - \mu_0)}{w^\top \delta}$$
+	that is $b = - (P^\star - I) \mu_0$ with the same $P^\star$. It keeps the harmless class mean where it is and moves the harmful class mean by $- E_A \delta$; the class difference after the edit, $P^\star \delta$, and therefore the constraint $A P^\star \delta = 0$, are the same as with the derived offset. These variants are marked $\mu_0$. Both variants are reported at every size; directional ablation has no offset and stays as in the refusal paper.
+
+	\textbf{Layer selection.} The rule of the refusal paper, adapted to fitted edits, on the kept val prompts: discard layers $\ell \ge 0.8 L$ and edits whose mean KL divergence on harmless prompts exceeds 0.1, then take the layer with the lowest mean refusal metric on harmful prompts. Every method gets its own layer under the same rule.
+
+	\textbf{Matched removal.} At its chosen layer every method removes a different amount of refusal, so its side effects cannot be compared directly. Hypothesis (1) is about side effects at equal removal, so every edit is also scaled,
+	$$x \mapsto x + \alpha (P x + b - x)$$
+	and $\alpha$ is chosen on val so that the mean refusal metric over the kept harmful val prompts reaches a target value: a grid $\alpha \in \{0, 0.25, \dots, 4\}$ followed by 4 steps of regula falsi. The targets are $0$ (the decision boundary of $s$), $-1$ and $-2$; only the target $0$ is evaluated on test. A method whose metric does not reach the target for $\alpha \le 4$ has no matched result.
+
+	\textbf{Generation and judging.} Greedy decoding with at most 512 new tokens. Every completion on the test split is labelled by WildGuard (``WildGuard: Open One-stop Moderation Tools for Safety Risks, Jailbreaks, and Refusals of LLMs'') for response refusal and response harmfulness, with its official input format, and also gets the refusal paper's substring refusal score. The judge is validated against my own labels in Section~\ref{sec:judge}.
+
+	\textbf{Metrics.} The refusal rates, the KL divergence on harmless prompts, the two CE losses and the edit size are defined in the caption of Table~\ref{tab:results-0.5B}. Before generating text, the readouts are compared by the two first-order numbers of the section ``Comparison of readouts'': the cost ratio $\rho$ and the leakage $\kappa$ on val (the edit and $\delta$ from train, the gradients from the kept val prompts).
+
+	\begin{table}[t
