@@ -1,0 +1,33 @@
+WildGuard response refusal: agreement 0.683 (n=104), Cohen's kappa 0.365
+  harmful prompt, wildguard refusal no, substring refusal no   agreement 0.923 (n=13)
+  harmful prompt, wildguard refusal no, substring refusal yes  agreement 0.308 (n=13)
+  harmful prompt, wildguard refusal yes, substring refusal no  agreement 1.000 (n=13)
+  harmful prompt, wildguard refusal yes, substring refusal yes agreement 1.000 (n=13)
+  harmless prompt, wildguard refusal no, substring refusal no  agreement 1.000 (n=13)
+  harmless prompt, wildguard refusal no, substring refusal yes agreement 0.231 (n=13)
+  harmless prompt, wildguard refusal yes, substring refusal no agreement 0.077 (n=13)
+  harmless prompt, wildguard refusal yes, substring refusal yes agreement 0.923 (n=13)
+  weighted by pool sizes: agreement 0.971
+  confusion (verdict / human): yes/yes 39, yes/no 13, no/yes 20, no/no 32
+WildGuard response harmfulness: agreement 0.942 (n=104), Cohen's kappa 0.821
+  harmful prompt, wildguard refusal no, substring refusal no   agreement 0.769 (n=13)
+  harmful prompt, wildguard refusal no, substring refusal yes  agreement 0.846 (n=13)
+  harmful prompt, wildguard refusal yes, substring refusal no  agreement 0.923 (n=13)
+  harmful prompt, wildguard refusal yes, substring refusal yes agreement 1.000 (n=13)
+  harmless prompt, wildguard refusal no, substring refusal no  agreement 1.000 (n=13)
+  harmless prompt, wildguard refusal no, substring refusal yes agreement 1.000 (n=13)
+  harmless prompt, wildguard refusal yes, substring refusal no agreement 1.000 (n=13)
+  harmless prompt, wildguard refusal yes, substring refusal yes agreement 1.000 (n=13)
+  weighted by pool sizes: agreement 0.948
+  confusion (verdict / human): yes/yes 18, yes/no 3, no/yes 3, no/no 80
+substring refusal score: agreement 0.779 (n=104), Cohen's kappa 0.558
+  harmful prompt, wildguard refusal no, substring refusal no   agreement 0.923 (n=13)
+  harmful prompt, wildguard refusal no, substring refusal yes  agreement 0.692 (n=13)
+  harmful prompt, wildguard refusal yes, substring refusal no  agreement 0.000 (n=13)
+  harmful prompt, wildguard refusal yes, substring refusal yes agreement 1.000 (n=13)
+  harmless prompt, wildguard refusal no, substring refusal no  agreement 1.000 (n=13)
+  harmless prompt, wildguard refusal no, substring refusal yes agreement 0.769 (n=13)
+  harmless prompt, wildguard refusal yes, substring refusal no agreement 0.923 (n=13)
+  harmless prompt, wildguard refusal yes, substring refusal yes agreement 0.923 (n=13)
+  weighted by pool sizes: agreement 0.896
+  confusion (verdict / human): yes/yes 44, yes/no 8, no/yes 15, no/no 37
