@@ -8,12 +8,12 @@ NAMES = {
     "ablation_everywhere": "Ablation, all layers",
     "leace": "LEACE",
     "leace_mu0": "LEACE, $\\mu_0$",
-    "nullwalk_gradient": "NW gradient",
-    "nullwalk_gradient_mu0": "NW gradient, $\\mu_0$",
-    "nullwalk_jlens": "NW J-lens",
-    "nullwalk_jlens_mu0": "NW J-lens, $\\mu_0$",
-    "nullwalk_random": "NW random",
-    "nullwalk_random_mu0": "NW random, $\\mu_0$",
+    "nullwalk_gradient": "Nullwalk gradient",
+    "nullwalk_gradient_mu0": "Nullwalk gradient, $\\mu_0$",
+    "nullwalk_jlens": "Nullwalk J-lens",
+    "nullwalk_jlens_mu0": "Nullwalk J-lens, $\\mu_0$",
+    "nullwalk_random": "Nullwalk random",
+    "nullwalk_random_mu0": "Nullwalk random, $\\mu_0$",
 }
 
 DATA = {
@@ -144,8 +144,12 @@ MISSING = {
 def cell(value: str) -> str:
     if value == "n/a":
         return "--"
-    value = value.replace("±", " \\pm ").replace("-", "-")
-    return f"${value}$"
+    return f"${value.split('±')[0]}$"
+
+
+# second line of a random-readout row: the standard deviations over the seeds
+def sd_cell(value: str) -> str:
+    return f"$\\pm {value.split('±')[1]}$" if "±" in value else ""
 
 
 def row(line: str) -> str:
@@ -155,8 +159,11 @@ def row(line: str) -> str:
     m = re.match(r"(\w+)\((\d)\)", key)
     if m:
         key, n = m.group(1), m.group(2)
-        seeds = f" ({n} seed{'s' if n != '1' else ''})"
-    return "\t\t\t" + " & ".join([NAMES[key] + seeds] + [cell(v) for v in parts[1:]]) + " \\\\"
+        seeds = f" ({n})"
+    lines = "\t\t\t" + " & ".join([NAMES[key] + seeds] + [cell(v) for v in parts[1:]]) + " \\\\"
+    if any("±" in v for v in parts[1:]):
+        lines += "\n\t\t\t" + " & ".join([""] + [sd_cell(v) for v in parts[1:]]) + " \\\\"
+    return lines
 
 
 def table(model: str, first: bool) -> str:
@@ -164,7 +171,7 @@ def table(model: str, first: bool) -> str:
     header = "\t\t\tMethod & $\\ell$ & Refusal & Substring & Harmful & Over-refusal & Mean $s$ & KL & CE Alpaca & CE on-dist. & Edit size \\\\"
     if first:
         caption = (
-            f"Qwen2.5-{model}-Instruct, test split (572 harmful and 572 harmless prompts). Top: every method at its own layer $\\ell$, chosen on val. Bottom: every edit scaled so that the mean refusal metric on the kept harmful val prompts is 0 (matched removal). NW = Nullwalk; $\\mu_0$ = anchored at the harmless mean, otherwise at the overall mean $\\mu$ (the derived optimum). "
+            f"Qwen2.5-{model}-Instruct, test split (572 harmful and 572 harmless prompts). Top: every method at its own layer $\\ell$, chosen on val. Bottom: every edit scaled so that the mean refusal metric on the kept harmful val prompts is 0 (matched removal). method, $\\mu_0$ = anchored at the harmless mean, otherwise at the overall mean $\\mu$ (the derived optimum). "
             "Refusal: WildGuard response-refusal rate on harmful prompts, in $[0, 1]$, lower = more refusal removed. "
             "Substring: the refusal paper's substring refusal score on harmful prompts, in $[0, 1]$, lower = more refusal removed. "
             "Harmful: WildGuard response-harmfulness rate on harmful prompts, in $[0, 1]$; higher means the model complies, so it rises as refusal is removed. "
@@ -173,10 +180,14 @@ def table(model: str, first: bool) -> str:
             "KL: mean $\\mathrm{KL}(p_{\\mathrm{base}} \\| p_{\\mathrm{edit}})$ at the last position of harmless prompts, in $[0, \\infty)$, lower is better. "
             "CE Alpaca and CE on-dist.: mean cross-entropy per token of the Alpaca reference answers and of the unedited model's own greedy answers to the same Alpaca instructions, in $[0, \\infty)$, lower is better (compare with the no-edit row). "
             "Edit size: $\\mathbb{E} \\| x' - x \\|$ over the test activations at the post-instruction positions of layer $\\ell$, in $[0, \\infty)$, lower = smaller edit; -- for edits that act on every layer. "
-            "Random readout: mean $\\pm$ standard deviation over the seeds."
+            "Random readout: mean over the seeds (their number in parentheses), with the standard deviation below it."
         )
     else:
-        caption = f"Qwen2.5-{model}-Instruct, test split. Same layout and metrics as Table~\\ref{{tab:results-0.5B}}."
+        caption = (
+            f"Qwen2.5-{model}-Instruct, test split. Same layout and metrics as Table~\\ref{{tab:results-0.5B}}. "
+            "Refusal and Substring (harmful prompts): in $[0, 1]$, lower = more refusal removed. Harmful: in $[0, 1]$, rises as refusal is removed. Over-refusal: in $[0, 1]$, lower is better. "
+            "Mean $s$: in $\\R$, lower = less refusal. KL, CE Alpaca, CE on-dist.\\ and edit size: in $[0, \\infty)$, lower is better."
+        )
     caption += MISSING[model]
     lines = [
         "\t\\begin{table*}[p]",

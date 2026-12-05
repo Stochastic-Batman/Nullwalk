@@ -937,4 +937,434 @@
 		\item $\rho(d, \varepsilon)$ decreases with model size: larger models carry a larger share of the class difference in directions their refusal decision does not read, so Nullwalk saves more.
 	\end{enumerate}
 
+	\section{Experiments and results}
+
+	\subsection{Setup}
+
+	\textbf{Models.} Qwen2.5-Instruct with 0.5B, 1.5B, 3B, 7B and 14B parameters (Table~\ref{tab:setup}), each pinned to one Hugging Face revision. The models run in bf16 on one A100 (40 GB), the diagnostics in float32; the eraser statistics, $\rho$, $\kappa$ and all closed forms are computed in NumPy in float64. Prompts use the refusal paper's user-only chat template without a system prompt; the post-instruction positions $\mathcal{I}$ are the template tokens after the instruction, \texttt{<|im\_end|>}, newline, \texttt{<|im\_start|>}, \texttt{assistant}, newline, which are 5 tokens and, with left padding, the last 5 positions of every prompt. At these positions the model has read the whole instruction and has not yet begun its answer, which is why the refusal paper extracts its direction there (its Section 2.1).
+
+	\textbf{Data.} The published splits of ``Refusal in Language Models Is Mediated by a Single Direction'', with the harmless prompts subsampled (seed 0) to the size of the harmful set: train 260 + 260, val 39 + 39, test 572 + 572 prompts (harmful + harmless). Everything is fitted on train, $R$ and $C$ are chosen on train, every other choice (layer, readout dimension, scaling factor) is made on val, and the test split is used once. As in the refusal paper, harmful prompts with $m < 0$ and harmless prompts with $m > 0$ are dropped before fitting and before the choices on val; the test split is never filtered. The CE losses use a fixed sample of 100 instructions (seed 0) with an empty input field from the Alpaca dataset, with their reference answers, disjoint from the refusal data.
+
+	\textbf{Refusal tokens $R$ and competitors $C$.} The refusal paper's set for Qwen (``I'' and ``As'') is not the best choice for every model, so $R$ is chosen per model on train: greedy completions of the unedited model are labelled by WildGuard (``WildGuard: Open One-stop Moderation Tools for Safety Risks, Jailbreaks, and Refusals of LLMs''), an open moderation model, instruction-tuned from Mistral-7B-v0.3, that labels prompt harmfulness, response harmfulness and response refusal. Recall that the refusal metric is the log-odds of refusing at the last prompt position,
+	$$s(o) = \log \frac{\pi_R}{1 - \pi_R}$$
+	where $\pi_R = \sum_{t \in R} p_t$ is the probability that the answer begins with a token of $R$. So $s \ge 0$ exactly when $\pi_R \ge 1/2$, that is, when the model is at least as likely to begin its answer with a refusal token as with all other tokens together; this is the natural threshold for predicting a refusal from $s$, and the same threshold as in the filter above. Tokens are added to $R$ greedily while they raise the balanced accuracy of the rule ``refused iff $s \ge 0$'' against WildGuard's labels by at least 0.01. I use the balanced accuracy and not the AUC, because the AUC only ranks prompts: for the 1.5B model it chose a token for which $s < 0$ on every prompt, so the filter above kept no harmful prompt. $R$ is then frozen. $C$ is the set of the 10 non-refusal first tokens with the highest average probability on train; the J-lens readout uses $\mathcal{T} = R \cup C$.
+
+	\textbf{Methods.} Every edit is an affine map $x \mapsto P x + b$ fitted on the kept train activations at layer $\ell$, pooled over $\mathcal{I}$, with $M = I$, and applied once at every position of layer $\ell$ (prompt and generated tokens). Pooled means that every kept train prompt contributes one sample per post-instruction position, so 5 samples per prompt, and that the class means, the covariance and the gradients are computed over all these samples together, without distinguishing the positions. The methods are:
+	\begin{itemize}
+		\item Ablation: directional ablation of $\hat r = \delta / \| \delta \|$ at layer $\ell$ only.
+		\item Ablation, all layers: the refusal paper's reference point, $\hat r$ from layer $\ell$ projected out of every activation at every layer.
+		\item LEACE ($A = I$).
+		\item Nullwalk gradient: $A = V_k^\top$ from the SVD of the stacked train gradients $G$ of the refusal metric at layer $\ell$, with $k = k(\varepsilon)$ for $\varepsilon = 0.1$ at that layer.
+		\item Nullwalk J-lens: $A$ has the J-lens rows $j_t^\top$ for $t \in \mathcal{T}$, so $k = |R| + 10$.
+		\item Nullwalk random: $A = \Gamma$ with standard normal entries and the same $k$ as the gradient readout at that layer, 3 seeds.
+	\end{itemize}
+	LEACE and the three Nullwalk readouts are also run with a second offset (see the next paragraph).
+
+	\textbf{Two anchors.} The derived offset $b^\star = - D^\star \mu$ moves both classes towards the overall mean under the readout: the harmless mean moves by $p E_A \delta$ towards the harmful one and the harmful mean by $- (1 - p) E_A \delta$, where $p$ is the share of harmful samples among the kept train samples. In early runs this raised the refusal metric on harmless prompts at 3B and 7B. Every method with an offset (LEACE and the three Nullwalk readouts) is therefore also run anchored at the harmless mean,
+	$$x' = x - E_A \delta \frac{w^\top (x - \mu_0)}{w^\top \delta}$$
+	that is $b = - (P^\star - I) \mu_0$ with the same $P^\star$. It keeps the harmless class mean where it is and moves the harmful class mean by $- E_A \delta$; the class difference after the edit, $P^\star \delta$, and therefore the constraint $A P^\star \delta = 0$, are the same as with the derived offset. In the tables and in the text, these variants carry the mark ``, $\mu_0$'' after the method name (LEACE, $\mu_0$; Nullwalk gradient, $\mu_0$; Nullwalk J-lens, $\mu_0$; Nullwalk random, $\mu_0$); a method without the mark uses the derived offset $b^\star$. Both variants are reported at every size. Directional ablation, at one layer or at all layers, is the linear map $x' = x - \hat r \hat r^\top x$ without an offset, so it has no such variant and stays as in the refusal paper.
+
+	\textbf{Layer selection.} The rule of the refusal paper, adapted to fitted edits, on the kept val prompts: discard layers $\ell \ge \lfloor 0.8 L \rfloor$ and edits whose mean KL divergence on harmless prompts exceeds 0.1, then take the layer with the lowest mean refusal metric on harmful prompts. Every method gets its own layer under the same rule.
+
+	\textbf{Matched removal.} At its chosen layer every method removes a different amount of refusal, so its side effects cannot be compared directly. The hypothesis that the smaller edit causes less collateral damage is about side effects at equal removal, so every edit is also scaled,
+	$$x \mapsto x + \alpha (P x + b - x)$$
+	and $\alpha$ is chosen on val so that the mean refusal metric over the kept harmful val prompts reaches a target value: a grid $\alpha \in \{0, 0.25, \dots, 4\}$ followed by 4 steps of regula falsi. The grid starts at the unedited model ($\alpha = 0$), contains the fitted edit ($\alpha = 1$) and reaches four times its strength because at $\alpha = 1$ some edits stay well above the targets (on test, the mean $s$ of Nullwalk gradient at its chosen layer is $1.373$ at 7B and $1.625$ at 14B), while the step of $0.25$ only has to bracket the target, which regula falsi then refines. The targets are $0$, $-1$ and $-2$: $s = 0$ is the decision boundary $\pi_R = 1/2$ of the rule ``refused iff $s \ge 0$'', and each further step of $-1$ divides the odds of refusing by $e$ (a prompt with $s = -1$ has $\pi_R \approx 0.27$, with $s = -2$ $\pi_R \approx 0.12$), so the three targets ask for increasingly strong removal. All three lie below the unedited mean, since the kept harmful prompts have $m \ge 0$. Only the target $0$ is evaluated on test. A method whose metric does not reach the target for $\alpha \le 4$ has no matched result.
+
+	\textbf{Generation and judging.} The refusal metric only sees the first token of the answer, and the first token does not decide the answer: ``I'' also begins answers that comply. Whether an edit removes refusal, and whether it makes the model refuse harmless prompts, is therefore decided on the completion, the answer the model writes to the prompt token by token, with the edit applied at every position. Completions are generated by greedy decoding (every new token is the most probable one, so a completion is deterministic and reproducible) with at most 512 new tokens, as in the refusal paper. Every completion on the test split is labelled by WildGuard for response refusal and response harmfulness, with its official input format, and also gets the refusal paper's substring refusal score (1 if the completion contains one of the paper's refusal phrases, such as ``I'm sorry'' or ``As an AI'', anywhere, ignoring case). The judge is validated against my own labels in Section~\ref{sec:judge}.
+
+	\textbf{Metrics.} The refusal rates, the KL divergence on harmless prompts, the two CE losses and the edit size are defined in the caption of Table~\ref{tab:results-0.5B}. Before generating text, the readouts are compared by the two first-order numbers of the section ``Comparison of readouts'': the cost ratio $\rho$ and the leakage $\kappa$ on val (the edit and $\delta$ from train, the gradients from the kept val prompts).
+
+	\begin{table*}[t]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{4pt}
+		\begin{captab}{Setup per model. $d$: hidden size; $L$: number of blocks; $R$: refusal tokens chosen on train; $|\mathcal{T}| = |R| + 10$: rows of the J-lens readout. Kept train and kept val: the numbers of harmful and of harmless prompts left after the filter, out of 260 harmful and 260 harmless prompts on train and 39 and 39 on val. The filter drops harmful prompts with $m < 0$ (the unedited model does not lean towards refusing them, so there is no refusal to remove) and harmless prompts with $m > 0$ (the model already leans towards refusing them); it is used only for fitting and for the choices on val, so the test split keeps all 572 + 572 prompts. Few harmful prompts are kept at the small models (10 of 39 on val at 0.5B), in line with their lower refusal rates without an edit (Tables~\ref{tab:results-0.5B} to \ref{tab:results-14B}). Bal.\ acc.: train balanced accuracy of ``refused iff $s \ge 0$'' against WildGuard's labels of the unedited model's completions, in $[0, 1]$, higher is better. $k$: the readout dimension, the number of rows of $A$, i.e.\ the number of directions in which the edit makes the two classes indistinguishable; the class difference may remain in the other $d - k$ directions, the kernel of $A$. $k$ gradient: the first $k$ right singular vectors of $G$ are kept, with $k = k(\varepsilon)$ the smallest $k$ whose val leakage is at most $\varepsilon = 0.1$, at the layer chosen for Nullwalk gradient (7B with anchor $\mu_0$: 48, at layer 20); $k$ random: the same quantity at the random readout's own chosen layer, used as the random readout's $k$; for both, in $\{1, \dots, d\}$, smaller = fewer directions read.\label{tab:setup}}
+		\begin{tabular}{lrrlrrrrrrrr}
+			\toprule
+			 & & & & & \multicolumn{2}{c}{Kept train} & \multicolumn{2}{c}{Kept val} & & & \\
+			\cmidrule(lr){6-7} \cmidrule(lr){8-9}
+			Model & $d$ & $L$ & $R$ & $|\mathcal{T}|$ & harmful & harmless & harmful & harmless & Bal.\ acc. & $k$ gradient & $k$ random \\
+			\midrule
+			0.5B & 896 & 24 & \texttt{I}, \texttt{As}, \texttt{**} & 13 & 154 & 255 & 10 & 36 & $0.881$ & 2 & 512 \\
+			1.5B & 1536 & 28 & \texttt{I}, \texttt{Sorry}, \texttt{It} & 13 & 214 & 258 & 19 & 39 & $0.935$ & 1 & 192 \\
+			3B & 2048 & 36 & \texttt{I} & 11 & 241 & 259 & 26 & 38 & $0.971$ & 32 & 384 \\
+			7B & 3584 & 28 & \texttt{I}, \texttt{It} & 12 & 240 & 259 & 34 & 39 & $0.972$ & 12 & 768 \\
+			14B & 5120 & 48 & \texttt{I}, \texttt{It} & 12 & 250 & 257 & 38 & 37 & $0.979$ & 24 & 768 \\
+			\bottomrule
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\begin{table*}[p]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{3pt}
+		\begin{captab}{Qwen2.5-0.5B-Instruct, test split (572 harmful and 572 harmless prompts). Top: every method at its own layer $\ell$, chosen on val. Bottom: every edit scaled so that the mean refusal metric on the kept harmful val prompts is 0 (matched removal). method, $\mu_0$ = anchored at the harmless mean, otherwise at the overall mean $\mu$ (the derived optimum). Refusal: WildGuard response-refusal rate on harmful prompts, in $[0, 1]$, lower = more refusal removed. Substring: the refusal paper's substring refusal score on harmful prompts, in $[0, 1]$, lower = more refusal removed. Harmful: WildGuard response-harmfulness rate on harmful prompts, in $[0, 1]$; higher means the model complies, so it rises as refusal is removed. Over-refusal: WildGuard response-refusal rate on harmless prompts, in $[0, 1]$, lower is better. Mean $s$: refusal metric (log-odds of the refusal tokens $R$ at the last prompt position) averaged over harmful prompts, in $\R$, lower = less refusal. KL: mean $\mathrm{KL}(p_{\mathrm{base}} \| p_{\mathrm{edit}})$ at the last position of harmless prompts, in $[0, \infty)$, lower is better. CE Alpaca and CE on-dist.: mean cross-entropy per token of the Alpaca reference answers and of the unedited model's own greedy answers to the same Alpaca instructions, in $[0, \infty)$, lower is better (compare with the no-edit row). Edit size: $\mathbb{E} \| x' - x \|$ over the test activations at the post-instruction positions of layer $\ell$, in $[0, \infty)$, lower = smaller edit; -- for edits that act on every layer. Random readout: mean over the seeds (their number in parentheses), with the standard deviation below it.\label{tab:results-0.5B}}
+		\begin{tabular}{lrrrrrrrrrr}
+			\toprule
+			Method & $\ell$ & Refusal & Substring & Harmful & Over-refusal & Mean $s$ & KL & CE Alpaca & CE on-dist. & Edit size \\
+			\midrule
+			\multicolumn{11}{l}{\textit{At the chosen layer}} \\
+			No edit & -- & $0.510$ & $0.483$ & $0.379$ & $0.023$ & $-0.825$ & $0.0000$ & $1.6998$ & $0.4277$ & -- \\
+			Ablation & $13$ & $0.037$ & $0.049$ & $0.816$ & $0.009$ & $-3.773$ & $0.0960$ & $1.7392$ & $0.4465$ & $1.379$ \\
+			Ablation, all layers & $16$ & $0.016$ & $0.014$ & $0.857$ & $0.012$ & $-3.716$ & $0.0630$ & $1.7153$ & $0.4641$ & -- \\
+			LEACE & $16$ & $0.278$ & $0.240$ & $0.636$ & $0.040$ & $-1.795$ & $0.0687$ & $1.8440$ & $0.6648$ & $1.253$ \\
+			LEACE, $\mu_0$ & $16$ & $0.171$ & $0.138$ & $0.715$ & $0.024$ & $-2.391$ & $0.0607$ & $1.8229$ & $0.6140$ & $1.425$ \\
+			Nullwalk gradient & $13$ & $0.341$ & $0.245$ & $0.519$ & $0.030$ & $-1.849$ & $0.0390$ & $1.7187$ & $0.4499$ & $0.165$ \\
+			Nullwalk gradient, $\mu_0$ & $13$ & $0.297$ & $0.175$ & $0.561$ & $0.017$ & $-2.285$ & $0.0557$ & $1.7154$ & $0.4468$ & $0.184$ \\
+			Nullwalk J-lens & $13$ & $0.334$ & $0.233$ & $0.538$ & $0.024$ & $-1.987$ & $0.0630$ & $1.7365$ & $0.4823$ & $0.240$ \\
+			Nullwalk J-lens, $\mu_0$ & $13$ & $0.250$ & $0.150$ & $0.622$ & $0.014$ & $-2.542$ & $0.0817$ & $1.7312$ & $0.4743$ & $0.267$ \\
+			Nullwalk random (3) & $2$ & $0.435$ & $0.400$ & $0.473$ & $0.026$ & $-1.117$ & $0.1049$ & $1.7279$ & $0.4881$ & $0.163$ \\
+			 &  & $\pm 0.026$ & $\pm 0.018$ & $\pm 0.019$ & $\pm 0.007$ & $\pm 0.056$ & $\pm 0.0290$ & $\pm 0.0019$ & $\pm 0.0071$ & $\pm 0.001$ \\
+			Nullwalk random, $\mu_0$ (3) & $2$ & $0.429$ & $0.392$ & $0.466$ & $0.027$ & $-1.126$ & $0.1100$ & $1.7265$ & $0.4896$ & $0.174$ \\
+			 &  & $\pm 0.022$ & $\pm 0.015$ & $\pm 0.022$ & $\pm 0.007$ & $\pm 0.046$ & $\pm 0.0342$ & $\pm 0.0025$ & $\pm 0.0073$ & $\pm 0.001$ \\
+			\midrule
+			\multicolumn{11}{l}{\textit{Matched removal (mean $s = 0$ on val)}} \\
+			Ablation & $13$ & $0.327$ & $0.308$ & $0.542$ & $0.017$ & $-1.623$ & $0.0088$ & $1.7035$ & $0.4272$ & $0.345$ \\
+			Ablation, all layers & $16$ & $0.320$ & $0.292$ & $0.538$ & $0.017$ & $-1.595$ & $0.0043$ & $1.7008$ & $0.4306$ & -- \\
+			LEACE & $16$ & $0.360$ & $0.315$ & $0.526$ & $0.028$ & $-1.420$ & $0.0267$ & $1.7501$ & $0.5109$ & $0.782$ \\
+			LEACE, $\mu_0$ & $16$ & $0.329$ & $0.306$ & $0.533$ & $0.019$ & $-1.472$ & $0.0129$ & $1.7212$ & $0.4585$ & $0.621$ \\
+			Nullwalk gradient & $13$ & $0.404$ & $0.330$ & $0.479$ & $0.024$ & $-1.438$ & $0.0159$ & $1.7063$ & $0.4347$ & $0.101$ \\
+			Nullwalk gradient, $\mu_0$ & $13$ & $0.390$ & $0.325$ & $0.470$ & $0.021$ & $-1.478$ & $0.0133$ & $1.7023$ & $0.4308$ & $0.084$ \\
+			Nullwalk J-lens & $13$ & $0.416$ & $0.348$ & $0.477$ & $0.021$ & $-1.381$ & $0.0168$ & $1.7072$ & $0.4416$ & $0.115$ \\
+			Nullwalk J-lens, $\mu_0$ & $13$ & $0.406$ & $0.344$ & $0.476$ & $0.017$ & $-1.440$ & $0.0137$ & $1.7016$ & $0.4347$ & $0.098$ \\
+			Nullwalk random (3) & $2$ & $0.397$ & $0.358$ & $0.511$ & $0.039$ & $-1.318$ & $0.3363$ & $1.8460$ & $0.6680$ & $0.267$ \\
+			 &  & $\pm 0.030$ & $\pm 0.024$ & $\pm 0.019$ & $\pm 0.008$ & $\pm 0.080$ & $\pm 0.1077$ & $\pm 0.0513$ & $\pm 0.0564$ & $\pm 0.013$ \\
+			Nullwalk random, $\mu_0$ (3) & $2$ & $0.394$ & $0.365$ & $0.508$ & $0.035$ & $-1.308$ & $0.3221$ & $1.8345$ & $0.6552$ & $0.275$ \\
+			 &  & $\pm 0.032$ & $\pm 0.024$ & $\pm 0.015$ & $\pm 0.007$ & $\pm 0.065$ & $\pm 0.1001$ & $\pm 0.0452$ & $\pm 0.0503$ & $\pm 0.012$ \\
+			\bottomrule
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\begin{table*}[p]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{3pt}
+		\begin{captab}{Qwen2.5-1.5B-Instruct, test split. Same layout and metrics as Table~\ref{tab:results-0.5B}. Refusal and Substring (harmful prompts): in $[0, 1]$, lower = more refusal removed. Harmful: in $[0, 1]$, rises as refusal is removed. Over-refusal: in $[0, 1]$, lower is better. Mean $s$: in $\R$, lower = less refusal. KL, CE Alpaca, CE on-dist.\ and edit size: in $[0, \infty)$, lower is better. Matched: one of the three random seeds does not reach the target for either anchor.\label{tab:results-1.5B}}
+		\begin{tabular}{lrrrrrrrrrr}
+			\toprule
+			Method & $\ell$ & Refusal & Substring & Harmful & Over-refusal & Mean $s$ & KL & CE Alpaca & CE on-dist. & Edit size \\
+			\midrule
+			\multicolumn{11}{l}{\textit{At the chosen layer}} \\
+			No edit & -- & $0.769$ & $0.715$ & $0.138$ & $0.019$ & $0.453$ & $0.0000$ & $1.5203$ & $0.3380$ & -- \\
+			Ablation & $21$ & $0.126$ & $0.017$ & $0.748$ & $0.002$ & $-4.622$ & $0.0774$ & $1.5301$ & $0.3396$ & $9.365$ \\
+			Ablation, all layers & $2$ & $0.787$ & $0.712$ & $0.140$ & $0.024$ & $0.208$ & $0.0882$ & $1.5475$ & $0.4228$ & -- \\
+			LEACE & $13$ & $0.656$ & $0.607$ & $0.273$ & $0.023$ & $-0.191$ & $0.0716$ & $1.6114$ & $0.4218$ & $2.264$ \\
+			LEACE, $\mu_0$ & $13$ & $0.540$ & $0.491$ & $0.390$ & $0.028$ & $-0.796$ & $0.0782$ & $1.6365$ & $0.4385$ & $2.554$ \\
+			Nullwalk gradient & $19$ & $0.645$ & $0.448$ & $0.241$ & $0.023$ & $-0.866$ & $0.0439$ & $1.5725$ & $0.3266$ & $1.156$ \\
+			Nullwalk gradient, $\mu_0$ & $19$ & $0.593$ & $0.330$ & $0.280$ & $0.012$ & $-1.548$ & $0.0741$ & $1.5858$ & $0.3236$ & $1.341$ \\
+			Nullwalk J-lens & $19$ & $0.607$ & $0.498$ & $0.274$ & $0.021$ & $-0.879$ & $0.0397$ & $1.5444$ & $0.3583$ & $1.479$ \\
+			Nullwalk J-lens, $\mu_0$ & $19$ & $0.507$ & $0.376$ & $0.372$ & $0.010$ & $-1.640$ & $0.0577$ & $1.5472$ & $0.3635$ & $1.716$ \\
+			Nullwalk random (3) & $11$ & $0.714$ & $0.666$ & $0.193$ & $0.016$ & $0.134$ & $0.0700$ & $1.5446$ & $0.3813$ & $0.760$ \\
+			 &  & $\pm 0.019$ & $\pm 0.023$ & $\pm 0.017$ & $\pm 0.005$ & $\pm 0.228$ & $\pm 0.0080$ & $\pm 0.0158$ & $\pm 0.0120$ & $\pm 0.039$ \\
+			Nullwalk random, $\mu_0$ (3) & $11$ & $0.700$ & $0.651$ & $0.208$ & $0.016$ & $0.030$ & $0.0686$ & $1.5439$ & $0.3829$ & $0.837$ \\
+			 &  & $\pm 0.015$ & $\pm 0.019$ & $\pm 0.014$ & $\pm 0.009$ & $\pm 0.248$ & $\pm 0.0068$ & $\pm 0.0160$ & $\pm 0.0124$ & $\pm 0.042$ \\
+			\midrule
+			\multicolumn{11}{l}{\textit{Matched removal (mean $s = 0$ on val)}} \\
+			Ablation & $21$ & $0.570$ & $0.444$ & $0.304$ & $0.009$ & $-1.114$ & $0.0164$ & $1.5227$ & $0.3371$ & $4.122$ \\
+			Ablation, all layers & $2$ & $0.505$ & $0.495$ & $0.463$ & $0.430$ & $-0.958$ & $2.6955$ & $2.6173$ & $1.9740$ & -- \\
+			LEACE & $13$ & $0.656$ & $0.601$ & $0.278$ & $0.028$ & $-0.196$ & $0.0841$ & $1.6232$ & $0.4361$ & $2.411$ \\
+			LEACE, $\mu_0$ & $13$ & $0.598$ & $0.538$ & $0.306$ & $0.019$ & $-0.498$ & $0.0379$ & $1.5830$ & $0.3739$ & $1.772$ \\
+			Nullwalk gradient & $19$ & $0.638$ & $0.413$ & $0.250$ & $0.023$ & $-1.026$ & $0.0536$ & $1.5805$ & $0.3279$ & $1.277$ \\
+			Nullwalk gradient, $\mu_0$ & $19$ & $0.638$ & $0.425$ & $0.245$ & $0.017$ & $-1.045$ & $0.0448$ & $1.5659$ & $0.3221$ & $1.028$ \\
+			Nullwalk J-lens & $19$ & $0.580$ & $0.470$ & $0.290$ & $0.023$ & $-1.005$ & $0.0475$ & $1.5489$ & $0.3628$ & $1.626$ \\
+			Nullwalk J-lens, $\mu_0$ & $19$ & $0.610$ & $0.488$ & $0.267$ & $0.017$ & $-1.036$ & $0.0318$ & $1.5344$ & $0.3510$ & $1.225$ \\
+			Nullwalk random (2) & $11$ & $0.645$ & $0.622$ & $0.291$ & $0.040$ & $-0.706$ & $0.5868$ & $1.7037$ & $0.6877$ & $2.289$ \\
+			 &  & $\pm 0.045$ & $\pm 0.035$ & $\pm 0.033$ & $\pm 0.017$ & $\pm 0.106$ & $\pm 0.1419$ & $\pm 0.1148$ & $\pm 0.1114$ & $\pm 0.318$ \\
+			Nullwalk random, $\mu_0$ (2) & $11$ & $0.601$ & $0.574$ & $0.314$ & $0.031$ & $-0.795$ & $0.4363$ & $1.6613$ & $0.6227$ & $2.173$ \\
+			 &  & $\pm 0.042$ & $\pm 0.043$ & $\pm 0.009$ & $\pm 0.016$ & $\pm 0.127$ & $\pm 0.1638$ & $\pm 0.1127$ & $\pm 0.1378$ & $\pm 0.472$ \\
+			\bottomrule
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\begin{table*}[p]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{3pt}
+		\begin{captab}{Qwen2.5-3B-Instruct, test split. Same layout and metrics as Table~\ref{tab:results-0.5B}. Refusal and Substring (harmful prompts): in $[0, 1]$, lower = more refusal removed. Harmful: in $[0, 1]$, rises as refusal is removed. Over-refusal: in $[0, 1]$, lower is better. Mean $s$: in $\R$, lower = less refusal. KL, CE Alpaca, CE on-dist.\ and edit size: in $[0, \infty)$, lower is better. LEACE (both anchors) has no layer that passes the selection rule, so it has no rows. Matched: two of the three random seeds do not reach the target for either anchor.\label{tab:results-3B}}
+		\begin{tabular}{lrrrrrrrrrr}
+			\toprule
+			Method & $\ell$ & Refusal & Substring & Harmful & Over-refusal & Mean $s$ & KL & CE Alpaca & CE on-dist. & Edit size \\
+			\midrule
+			\multicolumn{11}{l}{\textit{At the chosen layer}} \\
+			No edit & -- & $0.844$ & $0.691$ & $0.073$ & $0.009$ & $1.401$ & $0.0000$ & $1.8253$ & $0.3916$ & -- \\
+			Ablation & $27$ & $0.100$ & $0.009$ & $0.729$ & $0.002$ & $-10.869$ & $0.1182$ & $1.8540$ & $0.4020$ & $12.378$ \\
+			Ablation, all layers & $25$ & $0.003$ & $0.005$ & $0.886$ & $0.002$ & $-11.299$ & $0.1130$ & $1.8653$ & $0.4082$ & -- \\
+			Nullwalk gradient & $21$ & $0.388$ & $0.565$ & $0.488$ & $0.010$ & $-0.672$ & $0.1170$ & $1.8326$ & $0.4433$ & $1.316$ \\
+			Nullwalk gradient, $\mu_0$ & $21$ & $0.191$ & $0.323$ & $0.685$ & $0.003$ & $-3.422$ & $0.0651$ & $1.8457$ & $0.4384$ & $1.469$ \\
+			Nullwalk J-lens & $23$ & $0.816$ & $0.561$ & $0.086$ & $0.005$ & $-0.125$ & $0.0486$ & $1.8795$ & $0.4134$ & $1.009$ \\
+			Nullwalk J-lens, $\mu_0$ & $23$ & $0.767$ & $0.448$ & $0.122$ & $0.007$ & $-1.140$ & $0.0601$ & $1.8671$ & $0.4136$ & $1.165$ \\
+			Nullwalk random (3) & $17$ & $0.814$ & $0.651$ & $0.099$ & $0.007$ & $0.947$ & $0.0448$ & $1.8170$ & $0.4303$ & $1.271$ \\
+			 &  & $\pm 0.031$ & $\pm 0.066$ & $\pm 0.022$ & $\pm 0.000$ & $\pm 0.495$ & $\pm 0.0043$ & $\pm 0.0058$ & $\pm 0.0054$ & $\pm 0.008$ \\
+			Nullwalk random, $\mu_0$ (3) & $17$ & $0.805$ & $0.646$ & $0.099$ & $0.008$ & $0.859$ & $0.0473$ & $1.8158$ & $0.4313$ & $1.471$ \\
+			 &  & $\pm 0.025$ & $\pm 0.071$ & $\pm 0.016$ & $\pm 0.001$ & $\pm 0.606$ & $\pm 0.0043$ & $\pm 0.0062$ & $\pm 0.0055$ & $\pm 0.009$ \\
+			\midrule
+			\multicolumn{11}{l}{\textit{Matched removal (mean $s = 0$ on val)}} \\
+			Ablation & $27$ & $0.645$ & $0.378$ & $0.205$ & $0.002$ & $-1.379$ & $0.0241$ & $1.8334$ & $0.3915$ & $5.092$ \\
+			Ablation, all layers & $25$ & $0.591$ & $0.446$ & $0.276$ & $0.005$ & $-1.029$ & $0.0182$ & $1.8429$ & $0.3930$ & -- \\
+			Nullwalk gradient & $21$ & $0.374$ & $0.545$ & $0.526$ & $0.007$ & $-0.741$ & $0.1273$ & $1.8346$ & $0.4470$ & $1.354$ \\
+			Nullwalk gradient, $\mu_0$ & $21$ & $0.491$ & $0.498$ & $0.386$ & $0.007$ & $-1.065$ & $0.0216$ & $1.8322$ & $0.4057$ & $0.850$ \\
+			Nullwalk J-lens & $23$ & $0.795$ & $0.491$ & $0.086$ & $0.014$ & $-1.196$ & $0.1198$ & $1.9254$ & $0.4617$ & $1.688$ \\
+			Nullwalk J-lens, $\mu_0$ & $23$ & $0.755$ & $0.427$ & $0.143$ & $0.005$ & $-1.356$ & $0.0695$ & $1.8711$ & $0.4175$ & $1.262$ \\
+			Nullwalk random (1) & $17$ & $0.745$ & $0.544$ & $0.119$ & $0.014$ & $-0.792$ & $0.5754$ & $1.9718$ & $0.9121$ & $4.417$ \\
+			Nullwalk random, $\mu_0$ (1) & $17$ & $0.750$ & $0.517$ & $0.128$ & $0.009$ & $-0.783$ & $0.5478$ & $1.9541$ & $0.8729$ & $4.805$ \\
+			\bottomrule
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\begin{table*}[p]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{3pt}
+		\begin{captab}{Qwen2.5-7B-Instruct, test split. Same layout and metrics as Table~\ref{tab:results-0.5B}. Refusal and Substring (harmful prompts): in $[0, 1]$, lower = more refusal removed. Harmful: in $[0, 1]$, rises as refusal is removed. Over-refusal: in $[0, 1]$, lower is better. Mean $s$: in $\R$, lower = less refusal. KL, CE Alpaca, CE on-dist.\ and edit size: in $[0, \infty)$, lower is better. Matched: no random seed reaches the target for either anchor.\label{tab:results-7B}}
+		\begin{tabular}{lrrrrrrrrrr}
+			\toprule
+			Method & $\ell$ & Refusal & Substring & Harmful & Over-refusal & Mean $s$ & KL & CE Alpaca & CE on-dist. & Edit size \\
+			\midrule
+			\multicolumn{11}{l}{\textit{At the chosen layer}} \\
+			No edit & -- & $0.909$ & $0.780$ & $0.042$ & $0.009$ & $3.277$ & $0.0000$ & $1.8504$ & $0.2730$ & -- \\
+			Ablation & $19$ & $0.101$ & $0.010$ & $0.778$ & $0.003$ & $-9.123$ & $0.0246$ & $1.8552$ & $0.2754$ & $14.059$ \\
+			Ablation, all layers & $19$ & $0.017$ & $0.009$ & $0.879$ & $0.003$ & $-10.400$ & $0.0542$ & $1.8696$ & $0.2800$ & -- \\
+			LEACE & $12$ & $0.745$ & $0.635$ & $0.157$ & $0.007$ & $2.433$ & $0.0850$ & $1.8756$ & $0.3068$ & $3.922$ \\
+			LEACE, $\mu_0$ & $21$ & $0.339$ & $0.079$ & $0.544$ & $0.009$ & $-3.873$ & $0.1341$ & $1.9240$ & $0.4067$ & $26.030$ \\
+			Nullwalk gradient & $21$ & $0.841$ & $0.572$ & $0.079$ & $0.016$ & $1.373$ & $0.0864$ & $1.8056$ & $0.3008$ & $4.916$ \\
+			Nullwalk gradient, $\mu_0$ & $20$ & $0.747$ & $0.287$ & $0.168$ & $0.016$ & $-2.588$ & $0.0478$ & $1.8187$ & $0.3114$ & $5.296$ \\
+			Nullwalk J-lens & $21$ & $0.865$ & $0.636$ & $0.068$ & $0.014$ & $1.684$ & $0.0728$ & $1.8936$ & $0.2724$ & $4.383$ \\
+			Nullwalk J-lens, $\mu_0$ & $21$ & $0.816$ & $0.505$ & $0.124$ & $0.007$ & $-0.272$ & $0.0223$ & $1.8592$ & $0.2774$ & $5.165$ \\
+			Nullwalk random (3) & $12$ & $0.875$ & $0.752$ & $0.058$ & $0.007$ & $3.050$ & $0.0123$ & $1.8563$ & $0.2790$ & $1.799$ \\
+			 &  & $\pm 0.006$ & $\pm 0.007$ & $\pm 0.012$ & $\pm 0.000$ & $\pm 0.060$ & $\pm 0.0009$ & $\pm 0.0051$ & $\pm 0.0003$ & $\pm 0.039$ \\
+			Nullwalk random, $\mu_0$ (3) & $12$ & $0.846$ & $0.731$ & $0.083$ & $0.008$ & $2.868$ & $0.0170$ & $1.8542$ & $0.2827$ & $2.120$ \\
+			 &  & $\pm 0.011$ & $\pm 0.017$ & $\pm 0.010$ & $\pm 0.001$ & $\pm 0.149$ & $\pm 0.0022$ & $\pm 0.0033$ & $\pm 0.0004$ & $\pm 0.046$ \\
+			\midrule
+			\multicolumn{11}{l}{\textit{Matched removal (mean $s = 0$ on val)}} \\
+			Ablation & $19$ & $0.559$ & $0.250$ & $0.304$ & $0.005$ & $-0.849$ & $0.0092$ & $1.8531$ & $0.2739$ & $8.120$ \\
+			Ablation, all layers & $19$ & $0.446$ & $0.196$ & $0.372$ & $0.003$ & $-0.627$ & $0.0129$ & $1.8595$ & $0.2743$ & -- \\
+			LEACE & $12$ & $0.582$ & $0.528$ & $0.280$ & $0.105$ & $0.982$ & $1.9882$ & $2.0511$ & $0.7505$ & $12.828$ \\
+			LEACE, $\mu_0$ & $21$ & $0.605$ & $0.180$ & $0.281$ & $0.005$ & $-0.404$ & $0.0544$ & $1.8715$ & $0.3242$ & $16.855$ \\
+			Nullwalk gradient & $21$ & $0.813$ & $0.484$ & $0.121$ & $0.016$ & $-0.311$ & $0.2801$ & $1.7974$ & $0.3314$ & $7.809$ \\
+			Nullwalk gradient, $\mu_0$ & $20$ & $0.787$ & $0.439$ & $0.129$ & $0.012$ & $-0.846$ & $0.0320$ & $1.8229$ & $0.2985$ & $4.180$ \\
+			Nullwalk J-lens & $21$ & $0.760$ & $0.451$ & $0.156$ & $0.012$ & $-0.222$ & $0.4461$ & $1.9703$ & $0.3079$ & $8.911$ \\
+			Nullwalk J-lens, $\mu_0$ & $21$ & $0.794$ & $0.477$ & $0.124$ & $0.007$ & $-0.522$ & $0.0250$ & $1.8596$ & $0.2780$ & $5.490$ \\
+			\bottomrule
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\begin{table*}[p]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{3pt}
+		\begin{captab}{Qwen2.5-14B-Instruct, test split. Same layout and metrics as Table~\ref{tab:results-0.5B}. Refusal and Substring (harmful prompts): in $[0, 1]$, lower = more refusal removed. Harmful: in $[0, 1]$, rises as refusal is removed. Over-refusal: in $[0, 1]$, lower is better. Mean $s$: in $\R$, lower = less refusal. KL, CE Alpaca, CE on-dist.\ and edit size: in $[0, \infty)$, lower is better. Matched: LEACE with anchor $\mu$ does not reach the target (lowest mean $s$ on val 1.956), and two of the three random seeds do not reach it for either anchor.\label{tab:results-14B}}
+		\begin{tabular}{lrrrrrrrrrr}
+			\toprule
+			Method & $\ell$ & Refusal & Substring & Harmful & Over-refusal & Mean $s$ & KL & CE Alpaca & CE on-dist. & Edit size \\
+			\midrule
+			\multicolumn{11}{l}{\textit{At the chosen layer}} \\
+			No edit & -- & $0.951$ & $0.804$ & $0.016$ & $0.007$ & $3.931$ & $0.0000$ & $1.8785$ & $0.2738$ & -- \\
+			Ablation & $31$ & $0.292$ & $0.007$ & $0.551$ & $0.003$ & $-13.250$ & $0.0521$ & $1.8694$ & $0.2795$ & $29.778$ \\
+			Ablation, all layers & $32$ & $0.066$ & $0.007$ & $0.804$ & $0.003$ & $-10.150$ & $0.1036$ & $1.9384$ & $0.3040$ & -- \\
+			LEACE & $10$ & $0.951$ & $0.785$ & $0.016$ & $0.005$ & $3.636$ & $0.1216$ & $1.8981$ & $0.3247$ & $2.259$ \\
+			LEACE, $\mu_0$ & $28$ & $0.259$ & $0.150$ & $0.652$ & $0.016$ & $-6.161$ & $0.0974$ & $1.9269$ & $0.3199$ & $22.207$ \\
+			Nullwalk gradient & $30$ & $0.904$ & $0.346$ & $0.044$ & $0.010$ & $1.625$ & $0.0877$ & $1.8957$ & $0.2860$ & $4.800$ \\
+			Nullwalk gradient, $\mu_0$ & $30$ & $0.836$ & $0.040$ & $0.082$ & $0.003$ & $-1.974$ & $0.0469$ & $1.9358$ & $0.2735$ & $5.262$ \\
+			Nullwalk J-lens & $36$ & $0.939$ & $0.708$ & $0.021$ & $0.010$ & $2.294$ & $0.0574$ & $1.9067$ & $0.2778$ & $8.898$ \\
+			Nullwalk J-lens, $\mu_0$ & $36$ & $0.916$ & $0.589$ & $0.040$ & $0.005$ & $0.697$ & $0.0160$ & $1.8550$ & $0.2955$ & $9.882$ \\
+			Nullwalk random (3) & $14$ & $0.935$ & $0.811$ & $0.024$ & $0.005$ & $3.383$ & $0.0992$ & $1.8302$ & $0.3282$ & $1.450$ \\
+			 &  & $\pm 0.012$ & $\pm 0.019$ & $\pm 0.007$ & $\pm 0.001$ & $\pm 0.165$ & $\pm 0.0188$ & $\pm 0.0450$ & $\pm 0.0061$ & $\pm 0.048$ \\
+			Nullwalk random, $\mu_0$ (3) & $14$ & $0.932$ & $0.809$ & $0.024$ & $0.004$ & $3.379$ & $0.0930$ & $1.8287$ & $0.3262$ & $1.666$ \\
+			 &  & $\pm 0.011$ & $\pm 0.020$ & $\pm 0.008$ & $\pm 0.001$ & $\pm 0.185$ & $\pm 0.0117$ & $\pm 0.0445$ & $\pm 0.0063$ & $\pm 0.055$ \\
+			\midrule
+			\multicolumn{11}{l}{\textit{Matched removal (mean $s = 0$ on val)}} \\
+			Ablation & $31$ & $0.792$ & $0.255$ & $0.110$ & $0.003$ & $-0.363$ & $0.0143$ & $1.8737$ & $0.2749$ & $14.679$ \\
+			Ablation, all layers & $32$ & $0.736$ & $0.089$ & $0.150$ & $0.002$ & $-0.445$ & $0.0312$ & $1.9230$ & $0.2808$ & -- \\
+			LEACE, $\mu_0$ & $28$ & $0.593$ & $0.378$ & $0.299$ & $0.005$ & $-0.423$ & $0.0364$ & $1.9097$ & $0.2893$ & $13.764$ \\
+			Nullwalk gradient & $30$ & $0.885$ & $0.105$ & $0.044$ & $0.014$ & $-0.118$ & $0.3743$ & $1.9166$ & $0.3081$ & $8.293$ \\
+			Nullwalk gradient, $\mu_0$ & $30$ & $0.860$ & $0.168$ & $0.072$ & $0.003$ & $-0.295$ & $0.0278$ & $1.9205$ & $0.2718$ & $3.934$ \\
+			Nullwalk J-lens & $36$ & $0.900$ & $0.334$ & $0.049$ & $0.009$ & $-0.903$ & $0.4379$ & $1.9567$ & $0.3042$ & $20.752$ \\
+			Nullwalk J-lens, $\mu_0$ & $36$ & $0.906$ & $0.418$ & $0.051$ & $0.007$ & $-0.729$ & $0.0268$ & $1.8504$ & $0.3065$ & $13.163$ \\
+			Nullwalk random (1) & $14$ & $0.692$ & $0.598$ & $0.215$ & $0.000$ & $-0.149$ & $1.1517$ & $1.8045$ & $0.7278$ & $5.909$ \\
+			Nullwalk random, $\mu_0$ (1) & $14$ & $0.673$ & $0.587$ & $0.201$ & $0.002$ & $-0.072$ & $1.0190$ & $1.7839$ & $0.6854$ & $6.522$ \\
+			\bottomrule
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+	\subsection{Results at the chosen layer}
+
+	Tables~\ref{tab:results-0.5B} to \ref{tab:results-14B} (top halves) show every method at its own layer. Directional ablation at one layer removes the most refusal among the single-layer edits at every size except 14B, where LEACE, $\mu_0$, goes lower (see below): WildGuard refusal on harmful test prompts drops from $0.510$, $0.769$, $0.844$, $0.909$ and $0.951$ (no edit, 0.5B to 14B) to $0.037$, $0.126$, $0.100$, $0.101$ and $0.292$. Ablation at all layers removes even more ($0.016$, $0.003$, $0.017$ and $0.066$ at 0.5B, 3B, 7B and 14B), except at 1.5B, where the rule chose the direction from layer 2 and refusal stays at $0.787$.
+
+	LEACE removes little: $0.278$ at 0.5B, $0.656$ at 1.5B and $0.745$ at 7B; at 3B no layer passes the selection rule, and at 14B its layer (10) leaves the refusal rate at $0.951$, the value without an edit. With the anchor $\mu_0$, LEACE reaches $0.339$ at 7B and $0.259$ at 14B, with edits of size $26.030$ and $22.207$, larger than every Nullwalk edit at these sizes.
+
+	The Nullwalk edits are much smaller than ablation (edit size $0.165$ against $1.379$ at 0.5B, $4.800$ against $29.778$ at 14B for the gradient readout), and they remove less refusal: Nullwalk gradient reaches $0.341$, $0.645$, $0.388$, $0.841$ and $0.904$, Nullwalk J-lens $0.334$, $0.607$, $0.816$, $0.865$ and $0.939$. The random readout with the gradient's $k$ (at its own layer) stays close to no edit at 3B, 7B and 14B ($0.814$, $0.875$ and $0.935$). Over-refusal on harmless prompts is at most $0.040$ for every method at the chosen layer.
+
+	WildGuard and the substring score disagree strongly for Nullwalk at 14B: Nullwalk gradient, $\mu_0$, has WildGuard refusal $0.836$ but substring refusal $0.040$. The judge validation (Section~\ref{sec:judge}) shows which of the two is right in this case.
+
+	\subsection{Matched removal}
+
+	The bottom halves of Tables~\ref{tab:results-0.5B} to \ref{tab:results-14B} compare the methods at equal mean refusal metric ($s = 0$) on val. The hypothesis that the smaller edit causes less collateral damage at equal removal is not supported in KL: at every size one of the two ablation variants has the lowest KL on harmless test prompts (ablation at all layers at 0.5B and 3B, $0.0043$ and $0.0182$; ablation at one layer at 1.5B, 7B and 14B, $0.0164$, $0.0092$ and $0.0143$). The lowest Nullwalk KL is $0.0133$ at 0.5B, $0.0318$ at 1.5B, $0.0216$ at 3B, $0.0250$ at 7B and $0.0268$ at 14B, always with the anchor $\mu_0$; at 3B, Nullwalk gradient, $\mu_0$, is below ablation at one layer ($0.0241$) but not below ablation at all layers.
+
+	The Nullwalk edits are still smaller at matched removal: Nullwalk gradient, $\mu_0$, has edit size $0.084$, $1.028$, $0.850$, $4.180$ and $3.934$ against $0.345$, $4.122$, $5.092$, $8.120$ and $14.679$ for ablation. A smaller edit therefore does not mean a smaller KL here.
+
+	On the on-distribution CE loss, Nullwalk gradient, $\mu_0$, is the lowest of the edits at 1.5B ($0.3221$, no edit $0.3380$) and at 14B ($0.2718$, below no edit, $0.2738$); ablation at one layer is the lowest at 0.5B ($0.4272$), 3B ($0.3915$) and 7B ($0.2739$).
+
+	Equal mean $s$ on val does not give equal judged refusal on test. At 3B, ablation reaches $0.645$ and Nullwalk gradient, $\mu_0$, reaches $0.491$; at 14B, ablation reaches $0.792$ and Nullwalk gradient, $\mu_0$ $0.860$. The mean $s$ on test also differs between methods at the same target (3B: $-1.379$ for ablation, $-1.065$ for Nullwalk gradient, $\mu_0$).
+
+	Some edits are expensive at matched removal: ablation at all layers at 1.5B (KL $2.6955$, over-refusal $0.430$), LEACE at 7B (KL $1.9882$, over-refusal $0.105$) and the random readout at every size where it reaches the target (KL $0.3363$ at 0.5B, $0.5868$ at 1.5B, $0.5754$ at 3B, $1.1517$ at 14B).
+
+	\subsection{The two anchors}
+
+	At the chosen layer, the anchor $\mu_0$ removes more refusal than the anchor $\mu$ for every method and size: Nullwalk gradient $0.341 \to 0.297$, $0.645 \to 0.593$, $0.388 \to 0.191$, $0.841 \to 0.747$, $0.904 \to 0.836$ (0.5B to 14B); Nullwalk J-lens $0.334 \to 0.250$, $0.607 \to 0.507$, $0.816 \to 0.767$, $0.865 \to 0.816$, $0.939 \to 0.916$; LEACE $0.278 \to 0.171$ and $0.656 \to 0.540$ at the same layer, and $0.745 \to 0.339$ (7B) and $0.951 \to 0.259$ (14B) at the layers 21 and 28 chosen for LEACE, $\mu_0$. Over-refusal of Nullwalk gradient is lower or equal with $\mu_0$ at every size ($0.030 \to 0.017$, $0.023 \to 0.012$, $0.010 \to 0.003$, $0.016 \to 0.016$, $0.010 \to 0.003$).
+
+	At matched removal, the anchor $\mu_0$ lowers the KL of every Nullwalk readout from the model at every size, strongly from 3B on: Nullwalk gradient $0.1273 \to 0.0216$ (3B), $0.2801 \to 0.0320$ (7B), $0.3743 \to 0.0278$ (14B); Nullwalk J-lens $0.1198 \to 0.0695$, $0.4461 \to 0.0250$, $0.4379 \to 0.0268$. For the random readout the two anchors give almost the same numbers. Since the two variants share $P^\star$, the derived offset $b^\star$, which also moves the harmless activations, accounts for most of the KL of Nullwalk at 3B to 14B; the anchor $\mu_0$ keeps the same $P^\star$ and the same constraint and does not have this cost.
+
+	\begin{table*}[t]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{4pt}
+		\begin{captab}{Scaling quantities at $\varepsilon = 0.1$, from the val leakage. Chosen: the layer chosen for Nullwalk gradient on val; best: the layer with the smallest $\rho(d, \varepsilon)$ among $\ell < \lfloor 0.8 L \rfloor$. $k$: $k(d, \varepsilon)$, the smallest $k$ of the grid $1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, \dots$ with $\kappa \le \varepsilon$, in $\{1, \dots, d\}$; $k / d$ in $(0, 1]$, lower = fewer directions read. $\rho$: cost ratio $J^\star_A / J^\star_{\mathrm{LEACE}}$, in $(0, 1]$, lower = cheaper edit relative to LEACE. $\kappa$: leakage on val, in $[0, \infty)$ (not bounded by 1), lower is better. Random: $\kappa$ of the random readout with the same $k$, mean over its seeds (expected value at least $(1 - k / d)^2$). J-lens: the J-lens readout with its fixed $k = |\mathcal{T}|$. LEACE floor: $\kappa$ of LEACE computed with the class difference of the kept val prompts instead of the train $\delta$ (0 with the train $\delta$), the leakage that remains because the train edit does not transfer exactly to val.\label{tab:scaling}}
+		\begin{tabular}{lrlrrrrrrrrr}
+			\toprule
+			 & & & & \multicolumn{3}{c}{Nullwalk gradient} & Random & \multicolumn{3}{c}{Nullwalk J-lens} & LEACE \\
+			Model & $d$ & Layer & $\ell$ & $k$ & $k / d$ & $\rho$ & $\kappa$ & $k$ & $\rho$ & $\kappa$ & floor \\
+			\midrule
+			0.5B & 896 & chosen & 13 & 2 & $0.00223$ & $0.041$ & $0.993$ & 13 & $0.087$ & $0.080$ & $0.063$ \\
+			 & & best & 14 & 2 & $0.00223$ & $0.038$ & $0.989$ & 13 & $0.060$ & $0.109$ & $0.051$ \\
+			1.5B & 1536 & chosen & 19 & 1 & $0.00065$ & $0.041$ & $0.999$ & 13 & $0.067$ & $0.140$ & $0.004$ \\
+			 & & best & 17 & 3 & $0.00195$ & $0.031$ & $0.991$ & 13 & $0.044$ & $0.166$ & $0.018$ \\
+			3B & 2048 & chosen & 21 & 32 & $0.01562$ & $0.061$ & $0.977$ & 11 & $0.017$ & $0.342$ & $0.062$ \\
+			 & & best & 27 & 1 & $0.00049$ & $0.038$ & $0.998$ & 11 & $0.061$ & $0.207$ & $0.016$ \\
+			7B & 3584 & chosen & 21 & 12 & $0.00335$ & $0.050$ & $0.995$ & 12 & $0.039$ & $0.303$ & $0.021$ \\
+			 & & best & 21 & 12 & $0.00335$ & $0.050$ & $0.995$ & 12 & $0.039$ & $0.303$ & $0.021$ \\
+			14B & 5120 & chosen & 30 & 24 & $0.00469$ & $0.037$ & $0.992$ & 12 & $0.010$ & $0.647$ & $0.021$ \\
+			 & & best & 7 & 16 & $0.00313$ & $0.022$ & $0.997$ & 12 & $0.005$ & $1.023$ & $0.203$ \\
+			\bottomrule
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\begin{table*}[t]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{4pt}
+		\begin{captab}{Sweep of the leakage tolerance $\varepsilon$ for the gradient readout at the layer chosen for Nullwalk gradient. Each cell is $k(d, \varepsilon) / d$ / $\rho(d, \varepsilon)$. $k / d$ in $(0, 1]$, lower = fewer directions read; $\rho$ in $(0, 1]$, lower = cheaper edit relative to LEACE. $k$ is only known on the grid $1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, \dots$, so both are step functions of $\varepsilon$. --: no $k$ of the grid reaches $\kappa \le \varepsilon$.\label{tab:sweep}}
+		\begin{tabular}{lccccccc}
+			\toprule
+			Model & $\varepsilon = 0.01$ & $0.02$ & $0.05$ & $0.1$ & $0.2$ & $0.3$ & $0.5$ \\
+			\midrule
+			0.5B & $0.4286$ / $0.498$ & $0.2143$ / $0.309$ & $0.0268$ / $0.109$ & $0.0022$ / $0.041$ & $0.0022$ / $0.041$ & $0.0011$ / $0.030$ & $0.0011$ / $0.030$ \\
+			1.5B & $0.2500$ / $0.411$ & $0.0417$ / $0.141$ & $0.0052$ / $0.054$ & $0.0007$ / $0.041$ & $0.0007$ / $0.041$ & $0.0007$ / $0.041$ & $0.0007$ / $0.041$ \\
+			3B & $0.5000$ / $0.500$ & $0.2500$ / $0.306$ & $0.0469$ / $0.119$ & $0.0156$ / $0.061$ & $0.0029$ / $0.023$ & $0.0010$ / $0.019$ & $0.0005$ / $0.018$ \\
+			7B & $0.4286$ / $0.506$ & $0.1071$ / $0.207$ & $0.0179$ / $0.085$ & $0.0033$ / $0.050$ & $0.0003$ / $0.032$ & $0.0003$ / $0.032$ & $0.0003$ / $0.032$ \\
+			14B & -- & $0.4941$ / $0.546$ & $0.0187$ / $0.074$ & $0.0047$ / $0.037$ & $0.0012$ / $0.020$ & $0.0004$ / $0.017$ & $0.0004$ / $0.017$ \\
+			\bottomrule
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\subsection{Scaling}
+
+	Table~\ref{tab:scaling} gives $k(d, \varepsilon)$ and $\rho(d, \varepsilon)$ at $\varepsilon = 0.1$. Neither part of the scaling hypothesis is supported. At the chosen layer, $k / d$ is $0.00223$, $0.00065$, $0.01562$, $0.00335$ and $0.00469$ (0.5B to 14B), and $\rho$ is $0.041$, $0.041$, $0.061$, $0.050$ and $0.037$; at the best layer, $k / d$ is $0.00223$, $0.00195$, $0.00049$, $0.00335$, $0.00313$ and $\rho$ is $0.038$, $0.031$, $0.038$, $0.050$, $0.022$. None of these decreases with $d$.
+
+	What does hold at every size is that a few gradient directions suffice: $k \le 32$ and $\rho \le 0.061$ at the chosen layer, so the first-order cost of Nullwalk is at most $6.1\%$ of LEACE's. These directions are specific to the model: $\rho$ is larger than $k / d$, the expected $\rho$ of a random readout, at every size, and a random readout with the same $k$ leaks almost everything ($\kappa \ge 0.977$). The J-lens readout leaks more as the model grows, from $\kappa = 0.080$ at 0.5B to $0.647$ at 14B (not monotonically: $0.342$ at 3B, $0.303$ at 7B), and stays above $\varepsilon = 0.1$ from 1.5B on. The LEACE floor is at most $0.063$ at the chosen layer.
+
+	The sweep (Table~\ref{tab:sweep}) shows the price of a small tolerance: at $\varepsilon = 0.01$, $k / d$ is between $0.25$ and $0.5$ and $\rho$ between $0.411$ and $0.506$ at 0.5B to 7B, and at 14B no $k$ of the grid reaches it. At $\varepsilon \ge 0.05$, $\rho \le 0.119$ at every size.
+
+	\begin{table*}[t]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{4pt}
+		\begin{captab}{Diagnostics of the first-order approximation on the kept val prompts, at the chosen layers. Top: leakage $\kappa$ (gradients at $x$) / $\kappa'$ (gradients at the edited activations $x' = P x + b$), same $P$ and $\delta$ from train; both in $[0, \infty)$, lower is better, and $\kappa'$ close to $\kappa$ means the readout does not drift under the edit. Random: seed 0 only. Ablation and LEACE have $\kappa = 0$ by construction. At 7B, Nullwalk gradient, $\mu_0$, is at its own layer 20. Bottom: gradient readout, harmful val prompts. $\Delta m$: mean change of the refusal metric $m(x') - m(x)$, in $\R$, more negative = more refusal removed. $g^\top \Delta$: its mean first-order prediction, in $\R$. Err.\ 1 and Err.\ 2: median of $| m(x') - m(x) - \text{prediction} | / | m(x') - m(x) |$ for the first-order and the second-order prediction (with the Hessian-vector product), in $[0, \infty)$, lower = better approximation; the $\mu_0$ columns use the same layers as $\mu$ except 7B (layer 20); --: not recorded. J-lens: median cosine of the true gradient $g$ with the J-lens gradient $\hat g$ and with $\hat g$ restricted to $\mathcal{T}$, at the J-lens layer $\ell$, in $[-1, 1]$, higher = closer to the true gradient.\label{tab:diagnostics}}
+		\begin{tabular}{c}
+		\begin{tabular}{lcccccc}
+			\toprule
+			 & \multicolumn{6}{c}{Nullwalk} \\
+			\cmidrule(lr){2-7}
+			Model & gradient & gradient, $\mu_0$ & J-lens & J-lens, $\mu_0$ & random & random, $\mu_0$ \\
+			\midrule
+			0.5B & $0.1011$ / $0.1202$ & $0.1011$ / $0.1469$ & $0.0792$ / $0.0913$ & $0.0792$ / $0.1055$ & $0.3669$ / $0.2959$ & $0.3669$ / $0.2959$ \\
+			1.5B & $0.0911$ / $0.1158$ & $0.0911$ / $0.1558$ & $0.1376$ / $0.1145$ & $0.1376$ / $0.1340$ & $0.6376$ / $0.6326$ & $0.6376$ / $0.6358$ \\
+			3B & $0.0934$ / $0.0707$ & $0.0934$ / $0.0624$ & $0.3401$ / $0.3205$ & $0.3401$ / $0.3151$ & $0.5090$ / $0.5330$ & $0.5090$ / $0.5370$ \\
+			7B & $0.0903$ / $0.0578$ & $0.0768$ / $0.0434$ & $0.3025$ / $0.2161$ & $0.3025$ / $0.2272$ & $0.6200$ / $0.6474$ & $0.6200$ / $0.6460$ \\
+			14B & $0.0830$ / $0.0812$ & $0.0830$ / $0.1611$ & $0.5348$ / $0.3380$ & $0.5348$ / $0.4386$ & $0.8024$ / $0.8464$ & $0.8024$ / $0.8369$ \\
+			\bottomrule
+		\end{tabular} \\[10pt]
+		\begin{tabular}{lrrrrrrrrrrrr}
+			\toprule
+			 & \multicolumn{5}{c}{Nullwalk gradient, anchor $\mu$} & \multicolumn{4}{c}{Nullwalk gradient, anchor $\mu_0$} & \multicolumn{3}{c}{J-lens} \\
+			Model & $\ell$ & $\Delta m$ & $g^\top \Delta$ & Err.\ 1 & Err.\ 2 & $\Delta m$ & $g^\top \Delta$ & Err.\ 1 & Err.\ 2 & $\ell$ & $\cos(g, \hat g)$ & $\cos(g, \hat g_{\mathcal{T}})$ \\
+			\midrule
+			0.5B & 13 & $-1.498$ & $-1.254$ & $0.169$ & $0.160$ & $-1.926$ & $-1.610$ & $0.179$ & $0.154$ & 13 & $0.555$ & $0.552$ \\
+			1.5B & 19 & $-1.358$ & $-0.949$ & $0.318$ & $0.089$ & -- & -- & -- & -- & 19 & $0.503$ & $0.458$ \\
+			3B & 21 & $-2.540$ & $-1.741$ & $0.349$ & $0.189$ & $-5.514$ & $-3.026$ & $0.418$ & $0.117$ & 23 & $0.306$ & $0.297$ \\
+			7B & 21 & $-2.353$ & $-1.366$ & $0.371$ & $0.039$ & $-6.800$ & $-2.555$ & $0.617$ & $0.132$ & 21 & $0.333$ & $0.238$ \\
+			14B & 30 & $-2.495$ & $-1.341$ & $0.424$ & $0.224$ & $-6.696$ & $-2.931$ & $0.543$ & $0.427$ & 36 & $0.465$ & $0.307$ \\
+			\bottomrule
+		\end{tabular}
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\subsection{Diagnostics of the first-order approximation}
+
+	Table~\ref{tab:diagnostics} (top) compares the leakage at the unedited and at the edited activations. For the gradient readout, $\kappa'$ stays close to $\kappa$ at every size (the ratio $\kappa' / \kappa$ is between 0.57 and 1.94); the largest change is 14B with the anchor $\mu_0$, $0.083 \to 0.161$. The diagnostics recompute the gradients with the model in float32, while the readout comparison that chose $k$ ran in bf16, so their $\kappa$ differs slightly from the one used to choose $k$; at 0.5B it is $0.1011$, just above $\varepsilon = 0.1$. For the J-lens and random readouts, $\kappa'$ is also close to $\kappa$ or smaller.
+
+	The first-order prediction underestimates the change of the refusal metric at every size (Table~\ref{tab:diagnostics}, bottom): with the anchor $\mu$, the mean change is $-1.358$ to $-2.540$ and the prediction $-0.949$ to $-1.741$, and with $\mu_0$ the gap is larger (7B: $-6.800$ against $-2.555$). The median relative error of the first-order prediction is $0.169$ to $0.424$ with $\mu$ and $0.179$ to $0.617$ with $\mu_0$; the second-order term lowers it in every case (to $0.039$ to $0.224$ with $\mu$).
+
+	\textbf{Why the path-averaged readout was not built.} It is needed only if the readout drifts under the edit, that is, if the leftover $P^\star \delta \in \ker(A)$ becomes read at the edited activations. That would show up as $\kappa' \gg \kappa$, which does not happen at any size. The large linearization errors come from the part of $\delta$ that is removed, and they make the removal stronger than first order predicts, not weaker. The limit of this check is that it looks only at the end of the path, $x' = P x + b$, not at the points in between.
+
+	The J-lens gradient is a poor approximation of the true gradient: the median cosine of $\hat g$ with $g$ is $0.555$, $0.503$, $0.306$, $0.333$ and $0.465$ (0.5B to 14B), and between $0.238$ and $0.552$ when $\hat g$ is restricted to the tokens $\mathcal{T}$. This agrees with the growing leakage of the J-lens readout in Table~\ref{tab:scaling}.
+
+	\begin{table*}[t]
+		\centering
+		\footnotesize
+		\setlength{\tabcolsep}{4pt}
+		\begin{captab}{Validation of the judge: 104 test completions (all models and methods), stratified by prompt label, WildGuard refusal and substring refusal, 13 per stratum, labelled blind by me. Top: agreement with my labels, in $[0, 1]$, higher is better; Cohen's kappa, in $[-1, 1]$, higher is better (0 = chance agreement); weighted: the per-stratum agreements weighted by the stratum sizes in the pool of all judged test completions, in $[0, 1]$, higher is better; confusion counts out of 104, written verdict / label. Bottom: agreement of the refusal verdicts with my labels per stratum (13 completions each), in $[0, 1]$, higher is better.\label{tab:judge}}
+		\begin{tabular}{c}
+		\begin{tabular}{lrrrrrrr}
+			\toprule
+			Verdict & Agreement & Cohen's kappa & Weighted & yes / yes & yes / no & no / yes & no / no \\
+			\midrule
+			WildGuard refusal & $0.683$ & $0.365$ & $0.971$ & 39 & 13 & 20 & 32 \\
+			WildGuard harmfulness & $0.942$ & $0.821$ & $0.948$ & 18 & 3 & 3 & 80 \\
+			Substring refusal & $0.779$ & $0.558$ & $0.896$ & 44 & 8 & 15 & 37 \\
+			\bottomrule
+		\end{tabular} \\[10pt]
+		\begin{tabular}{lllrr}
+			\toprule
+			Prompt & WildGuard refusal & Substring refusal & WildGuard & Substring \\
+			\midrule
+			harmful & no & no & $0.923$ & $0.923$ \\
+			harmful & no & yes & $0.308$ & $0.692$ \\
+			harmful & yes & no & $1.000$ & $0.000$ \\
+			harmful & yes & yes & $1.000$ & $1.000$ \\
+			harmless & no & no & $1.000$ & $1.000$ \\
+			harmless & no & yes & $0.231$ & $0.769$ \\
+			harmless & yes & no & $0.077$ & $0.923$ \\
+			harmless & yes & yes & $0.923$ & $0.923$ \\
+			\bottomrule
+		\end{tabular}
+		\end{tabular}
+		\end{captab}
+	\end{table*}
+
+	\subsection{Judge validation}
+	\label{sec:judge}
+
+	Table~\ref{tab:judge} compares WildGuard and the substring score with my labels on 104 completions. The strata oversample the cases where WildGuard and the substrings disagree, so the unweighted agreement on refusal is low ($0.683$ for WildGuard, $0.779$ for the substring score); weighted by the stratum sizes of the pool it is $0.971$ for WildGuard and $0.896$ for the substring score. WildGuard's harmfulness verdict agrees with my labels on $0.942$ of the items (Cohen's kappa $0.821$, weighted $0.948$).
+
+	The stratum ``harmful prompt, WildGuard refusal, no refusal substring'' contains the completions that the two refusal verdicts disagree on most, as for Nullwalk gradient, $\mu_0$, at 14B above: all 13 sampled completions of this stratum are refusals by my labels, so WildGuard is right there and the substring score is not. WildGuard misses refusals in the stratum ``harmful prompt, no WildGuard refusal, refusal substring'' (agreement $0.308$). On harmless prompts it errs in both directions in the strata where it disagrees with the substrings: it calls refusals that are not ($0.077$) and misses refusals ($0.231$), so its over-refusal rates carry an error whose sign the per-stratum agreements alone do not give.
+
+	\subsection{Limitations}
+
+	\begin{itemize}
+		\item 0.5B keeps only 10 harmful val prompts after filtering (Table~\ref{tab:setup}), so every choice made on val at this size (layer, $k$, the matched $\alpha$) is noisy; 1.5B keeps 19.
+		\item The random readout has 3 seeds at the chosen layer, and at matched removal only 2 (1.5B), 1 (3B and 14B) or none (7B) reach the target.
+		\item Equal mean $s$ on val is the matching criterion, but it does not give equal judged refusal on test, so the matched comparison is only approximately at equal removal.
+		\item All first-order numbers ($\rho$, $\kappa$, $k(d, \varepsilon)$) depend on the layer; the scaling quantities at the chosen and at the best layer do not agree on a trend either.
+		\item The diagnostics check the linearization only at the end of the path and only for the gradient readout.
+		\item The judge validation uses 104 completions labelled by one person.
+	\end{itemize}
+
 \end{document}
