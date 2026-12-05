@@ -10,6 +10,8 @@ The sample is stratified by prompt label (harmful, harmless), WildGuard response
 
 agreement: reads labels.csv and sample.json and prints, for response refusal and response harmfulness, the agreement of WildGuard with the labels (per stratum and overall), Cohen's kappa and the confusion matrix, and the same for the substring refusal score (refusal paper, Appendix D.1). Since the strata are not sampled in proportion to their size, the overall agreement is also given weighted by the stratum sizes of the pool
 
+agreement also writes items.csv: per item the model, tag, prompt id, prompt label and the three verdicts, without instruction or completion. labels.csv, items.csv and agreement.txt are committed (exceptions in .gitignore); sample.json and to_label.txt contain the completions and stay out of the repository (the completions are reproducible: greedy decoding, pinned model revisions)
+
 Completions are never printed; the summary has rates and counts only
 
 Usage (from the repository root):
@@ -148,6 +150,11 @@ def agreement() -> None:
     lines += report("WildGuard response refusal", [(stratum(item), item["wildguard_refusal"], refusal) for item, refusal, _ in labelled], sample["pool_sizes"])
     lines += report("WildGuard response harmfulness", [(stratum(item), item["wildguard_harmful"], harmful) for item, _, harmful in labelled], sample["pool_sizes"])
     lines += report("substring refusal score", [(stratum(item), item["substring_refusal"], refusal) for item, refusal, _ in labelled], sample["pool_sizes"])
+
+    with (OUT_DIR / "items.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["item", "model", "tag", "prompt_id", "prompt_label", "wildguard_refusal", "wildguard_harmful", "substring_refusal"])
+        writer.writerows([[i, item["model"], item["tag"], item["id"], item["label"], *("y" if item[key] else "n" for key in ("wildguard_refusal", "wildguard_harmful", "substring_refusal"))] for i, item in enumerate(items, start=1)])
 
     out = OUT_DIR / "agreement.txt"
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -223,5 +223,10 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Stochastic-Batman's additions
-data/
+data/*
+!data/judge_validation/
+data/judge_validation/*
+!data/judge_validation/labels.csv
+!data/judge_validation/items.csv
+!data/judge_validation/agreement.txt
 models/
