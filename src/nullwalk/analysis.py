@@ -5,7 +5,7 @@ Spectrum of the stacked gradients G (rows g_{i, tau}^T): singular values sigma_1
 
 If the singular values do not decay, A has no low-rank structure and Nullwalk reduces to LEACE
 
-Comparing readouts (paper.tex, "Comparison of readouts"): cost ratio rho(A) = ||E_A delta||_M^2 / ||delta||_M^2 and leakage kappa(A) = ||G P*_A delta||^2 / ||G delta||^2
+Comparing readouts (this_used_to_be_paper.tex, "Comparison of readouts"): cost ratio rho(A) = ||E_A delta||_M^2 / ||delta||_M^2 and leakage kappa(A) = ||G P*_A delta||^2 / ||G delta||^2
 """
 
 import numpy as np

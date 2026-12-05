@@ -1,0 +1,608 @@
+\documentclass{article}
+
+% preprint: shows the author and "Preprint." in the footer; the default (submission) option would anonymize the paper, and [final] would claim acceptance at NeurIPS 2026
+\usepackage[preprint]{neurips_2026}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsmath, amssymb, amsfonts, amsthm}
+\usepackage{mathtools}
+\usepackage{nicefrac}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{placeins}
+
+% float pages filled from the top
+\makeatletter
+\setlength{\@fptop}{0pt}
+\makeatother
+
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Cov}{\mathrm{Cov}}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{lemma}[theorem]{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}[theorem]{Definition}
+
+\title{Erase Only What Is Read: Readout-Restricted Linear Erasure of Refusal}
+
+\author{%
+	Lado Turmanidze \\
+	Universit\"at des Saarlandes \\
+}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Closed-form activation edits such as directional ablation and LEACE remove the mean difference between harmful and harmless activations in every direction of the residual stream $\R^d$. We introduce \emph{Nullwalk}, a training-free, closed-form affine edit $x \mapsto Px + b$ at a single layer that relaxes this requirement: the class difference need only vanish along the directions that the downstream refusal computation reads, given by the rows of a readout matrix $A \in \R^{k \times d}$ built from refusal-metric gradients or J-lens vectors. The weaker constraint guarantees an expected edit cost never exceeding LEACE's ($\rho \le 1$), and $A = I$ recovers LEACE. On Qwen2.5-Instruct (0.5B--14B), the first-order picture holds: readouts of $k \le 32$ gradient directions leave at most $10\%$ of the class difference's first-order effect on the refusal metric (leakage $\kappa \le 0.1$ on validation prompts) at most $6.1\%$ of LEACE's cost ($\rho \le 0.061$), and at equal removal the edits are 2 to 6 times smaller than directional ablation, whereas random readouts of the same rank leak almost everything ($\kappa \ge 0.977$). However, generated completions do not support two motivating hypotheses: (1) at matched reduction of the refusal metric, the smaller edits do not cause lower KL divergence on harmless prompts (a directional-ablation variant has the lowest KL at every size, although harmless-mean-anchored Nullwalk is competitive and has the lowest on-distribution cross-entropy loss at 1.5B and 14B); and (2) neither the relative readout dimension $k/d$ nor the relative cost $\rho$ decreases with model size. We further find that anchoring the offset at the harmless mean instead of the derived overall-mean offset lowers the KL divergence strongly from 3B upward, that J-lens readouts leak more in larger models, and that a path-averaged readout is not needed, because the leakage stays close to its value at the unedited activations after the edit.
+\end{abstract}
+
+\section{Introduction}
+
+Activation interventions suppress refusal in large language models (LLMs) by modifying residual-stream representations at inference time, without weight updates. Closed-form methods such as directional ablation \citep{arditi2024refusal} and LEACE \citep{belrose2023leace} remove the mean difference $\delta = \mu_1 - \mu_0$ between harmful and harmless prompt activations in every direction of the residual stream $\R^d$. But the model decides whether to refuse through its next-token logits, and directions to which the downstream computation is insensitive have, to first order, no effect on the output \citep{nonidentifiability}. Erasing $\delta$ in such directions changes the activations without changing the refusal decision, and every unnecessary change risks side effects on unrelated behavior.
+
+We introduce \emph{Nullwalk}, a training-free, single-layer affine edit $r(x) = Px + b$ that relaxes full-space erasure. Instead of $P\delta = 0$, Nullwalk requires $\Cov(A r(x), z) = 0$, equivalently $AP\delta = 0$, for a readout matrix $A \in \R^{k \times d}$ whose rows are the directions the refusal metric reads: right singular vectors of the stacked refusal-metric gradients, or J-lens token vectors \citep{gurnee2026verbalizable}. Minimizing the expected $M$-norm of the edit under this weaker constraint has a closed-form solution that recovers binary LEACE at $A = I$, costs a fraction $\rho(A) \le 1$ of LEACE, and can be compared with a random readout of the same rank, for which $\mathbb{E}[\rho] = k/d$ and the expected leakage is at least $(1 - k/d)^2$.
+
+On Qwen2.5-Instruct from 0.5B to 14B parameters, the first-order picture holds: a few gradient directions ($k \le 32$) leave at most $10\%$ of the first-order effect of $\delta$ on the refusal metric ($\kappa \le 0.1$) at most $6.1\%$ of LEACE's cost, while random readouts of the same rank leak almost everything. The two hypotheses that motivated the method are not supported by generated completions: at matched removal, smaller edits do not give lower KL divergence on harmless prompts, and neither $k/d$ nor $\rho$ decreases with model size. Anchoring the edit at the harmless mean instead of the derived overall mean strongly lowers its KL divergence from 3B upward.
+
+Our contributions are:
+\begin{itemize}
+	\item \textbf{Readout-restricted linear erasure (Nullwalk):} the closed-form minimum-cost affine edit subject to $AP\delta = 0$ for any positive definite cost matrix $M$ and full-row-rank readout $A$ (Theorem~\ref{thm:closed-form}), with LEACE at $A = I$, the cost ratio $\rho(A) = \| E_A \delta \|_M^2 / \| \delta \|_M^2 \in (0, 1]$ (for the Euclidean cost, the squared cosine of the angle between $\delta$ and $\mathrm{row}(A)$), and the condition under which the edit is idempotent.
+	\item \textbf{Readouts from the model and first-order diagnostics:} gradient-SVD and J-lens readouts, the cost ratio $\rho$ and the leakage $\kappa$, and the random-readout baseline.
+	\item \textbf{An evaluation across scale (0.5B--14B):} matched removal, WildGuard \citep{han2024wildguard} and substring refusal scores checked against blind labels by the author, and second-order diagnostics, showing where the first-order picture holds and where the hypotheses about collateral damage and scaling fail.
+\end{itemize}
+All guarantees are first order in the refusal metric around the unedited activations at a single layer, and all empirical claims are limited to the Qwen2.5-Instruct family (0.5B--14B).
+
+\section{Background}
+\label{sec:background}
+
+\paragraph{Notation.} A transformer with $L$ blocks and hidden size $d$ has residual stream $h^{(l)}_\tau \in \R^d$ at position $\tau$ after block $l$. At the last prompt position $T$, the logits are $o = W_U \mathrm{norm}(h^{(L)}_T)$, with unembedding $W_U \in \R^{|\mathcal{V}| \times d}$ (rows $u_t^\top$) and final RMSNorm $\mathrm{norm}$ \citep{elhage2021mathematical}; $p_t = \mathrm{softmax}(o)_t$. We edit the activation $x = h^{(\ell)}_\tau$ at one layer $\ell$. The label $z \in \{0, 1\}$ marks harmful ($z = 1$) and harmless ($z = 0$) prompts, $p = \mathbb{P}(z = 1) \in (0, 1)$, $\mu_i = \mathbb{E}[x \mid z = i]$, $\mu = \mathbb{E}[x]$ and $\delta = \mu_1 - \mu_0 \ne 0$. Then $\Cov(x, z) = p(1 - p)\delta$, and $\delta \in \mathrm{range}(\Cov(x))$ (Appendix~\ref{app:foundations}). $M$ is symmetric positive definite and $\| v \|_M^2 = v^\top M v$.
+
+\paragraph{Refusal metric.} For a set $R$ of refusal tokens, $\pi_R = \sum_{t \in R} p_t$ is the probability that the answer begins with a refusal token, and the refusal metric is its log-odds \citep{arditi2024refusal}
+\begin{equation}
+	s(o) = \log \frac{\pi_R}{1 - \pi_R} = \log \sum_{t \in R} e^{o_t} - \log \sum_{t \in \mathcal{V} \setminus R} e^{o_t}.
+\end{equation}
+For prompt $i$, $m_i(x)$ is $s$ after setting $h^{(\ell)}_\tau = x$ in the forward pass and running blocks $\ell + 1, \dots, L$.
+
+\paragraph{Affine edits and their cost.} An edit is $r(x) = Px + b$ with $D = P - I$; its cost is
+\begin{equation}
+	J(P, b) = \mathbb{E} \| r(x) - x \|_M^2 = \mathrm{tr}(D^\top M D \Cov(x)) + \| D\mu + b \|_M^2,
+	\label{eq:cost}
+\end{equation}
+so every optimal edit has $b^\star = -D\mu$ and leaves $\mu$ in place.
+
+\paragraph{Directional ablation and LEACE.} Directional ablation \citep{arditi2024refusal} projects out $\hat r = \delta / \| \delta \|$, $x' = x - \hat r \hat r^\top x$, in the original method at every layer and position. LEACE \citep{belrose2023leace} finds the cheapest affine edit after which no linear classifier predicts $z$ better than a constant; for an affine edit this holds if and only if $P\delta = 0$, equivalently $\Cov(r(x), z) = 0$ (their Theorems 3.4 and 4.1). For a binary label, with $w = \Cov(x)^\dagger \delta$, the LEACE edit and its cost are (Appendix~\ref{app:leace})
+\begin{equation}
+	r_{\mathrm{LEACE}}(x) = x - \delta \frac{w^\top (x - \mu)}{w^\top \delta}, \qquad J^\star_{\mathrm{LEACE}} = \frac{\| \delta \|_M^2}{w^\top \delta}.
+\end{equation}
+
+\paragraph{Related work.} Refusal is mediated by a one-dimensional subspace across 13 open chat models up to 72B parameters \citep{arditi2024refusal}, and directional ablation of it removes refusal with small effects on general benchmarks but a rise in cross-entropy on on-distribution completions and a drop on TruthfulQA. Linear directions are also used to monitor and steer other traits \citep{chen2025persona}. LEACE gives the minimum-cost linearly guarding edit in closed form and applies it layer by layer as concept scrubbing \citep{belrose2023leace}; Nullwalk keeps its cost and replaces guardedness against all linear classifiers by guardedness under a readout. Steering vectors are not identifiable from behavior, since directions the downstream Jacobian ignores have no first-order effect \citep{nonidentifiability}; Nullwalk uses this insensitivity as the reason not to erase. Lens methods read intermediate layers through the unembedding \citep{belrose2023tunedlens}; the J-lens replaces the layers after $\ell$ by their average Jacobian \citep{gurnee2026verbalizable}, and we use its token vectors as one readout.
+
+\section{Nullwalk}
+\label{sec:method}
+
+\paragraph{Problem.} For a readout $A \in \R^{k \times d}$ with full row rank, Nullwalk solves
+\begin{equation}
+	\min_{P, b} J(P, b) \quad \text{subject to} \quad \Cov(A r(x), z) = 0.
+	\label{eq:problem}
+\end{equation}
+Since $\Cov(A r(x), z) = p(1 - p) A P \delta$, the constraint is equivalent to $AP\delta = 0$ and to equal class means of $A r(x)$ (Lemma~\ref{lem:constraint}). The class difference left after the edit, $P\delta$, may be nonzero as long as it lies in $\ker(A)$. LEACE is the case $\ker(A) = \{0\}$.
+
+\begin{theorem}[Closed form]
+	\label{thm:closed-form}
+	Let $A \delta \ne 0$, $w = \Cov(x)^\dagger \delta$ and $E_A = M^{-1} A^\top (A M^{-1} A^\top)^{-1} A$. Then
+	\begin{equation}
+		r^\star(x) = x - E_A \delta \frac{w^\top (x - \mu)}{w^\top \delta}, \quad \text{that is,} \quad D^\star = -\frac{E_A \delta w^\top}{w^\top \delta}, \quad b^\star = -D^\star \mu,
+	\end{equation}
+	solves \eqref{eq:problem}, with optimal cost
+	\begin{equation}
+		J^\star_A = \frac{\| E_A \delta \|_M^2}{w^\top \delta}, \qquad \rho(A) := \frac{J^\star_A}{J^\star_{\mathrm{LEACE}}} = \frac{\| E_A \delta \|_M^2}{\| \delta \|_M^2} \in (0, 1].
+	\end{equation}
+	If $\Cov(x)$ is invertible, the solution is unique; otherwise all solutions agree on the data almost surely. $A = I$ gives LEACE.
+\end{theorem}
+
+The proof (Appendix~\ref{app:closed-form}) shows that the gradient of the cost is orthogonal to every feasible direction. We list the properties used below; all are proved in Appendix~\ref{app:properties}.
+
+\begin{proposition}
+	\label{prop:properties}
+	The Nullwalk edit of Theorem~\ref{thm:closed-form} has the following properties.
+	\begin{enumerate}
+		\item $E_A$ is the $M$-orthogonal projection onto $\mathrm{range}(M^{-1} A^\top)$; for $M = I$, it is the orthogonal projection onto $\mathrm{row}(A)$ and $\rho(A) = \cos^2 \angle(\delta, \mathrm{row}(A))$. $\rho(A) = 1$ if and only if $M\delta \in \mathrm{row}(A)$.
+		\item The edit moves every activation along $E_A \delta$, the part of $\delta$ the readout sees, and leaves $P^\star \delta = (I - E_A)\delta \in \ker(A)$.
+		\item The problem depends on $A$ only through $\ker(A)$: rescaling, reordering, orthonormalizing or adding dependent rows does not change the edit. If $\ker(A) \subseteq \ker(A')$, then $J^\star_{A'} \le J^\star_A$; more rows give a larger edit, and $J^\star_A \le J^\star_{\mathrm{LEACE}}$ for every $A$.
+		\item $P^\star$ is idempotent if and only if $w^\top (I - E_A)\delta = 0$, so in general applying the edit twice breaks the constraint, while refitting on edited activations gives the identity. We apply a fitted edit exactly once per layer and position.
+	\end{enumerate}
+\end{proposition}
+
+\paragraph{The harmless-mean anchor.} The optimal offset $b^\star$ moves the harmless mean by $p E_A \delta$ towards the harmful one and the harmful mean by $-(1 - p) E_A \delta$, so the derived edit also moves harmless activations. We also run each edit with an offset (LEACE and the three Nullwalk readouts) anchored at the harmless mean,
+\begin{equation}
+	x' = x - E_A \delta \frac{w^\top (x - \mu_0)}{w^\top \delta}, \qquad b = -(P^\star - I)\mu_0,
+\end{equation}
+which keeps the same $P^\star$ and therefore the same constraint, keeps the harmless mean in place and moves the harmful mean by $-E_A\delta$. By \eqref{eq:cost} its cost is $J^\star_A + p^2 \| E_A \delta \|_M^2$. These variants are written ``method, $\mu_0$''. Directional ablation has no offset and no such variant.
+
+\section{Readouts}
+\label{sec:readouts}
+
+\paragraph{Gradient readout.} To first order, the refusal metric of prompt $i$ reads $x$ through $g_i = \nabla m_i(x_i)$. We pool over the post-instruction positions $\mathcal{I}$ (Section~\ref{sec:setup}): $g_{i, \tau} = \nabla_{h^{(\ell)}_\tau} m_i$, where $m_i$ is the refusal metric at the last position, so one backward pass per prompt gives all positions. Requiring $g_{i, \tau}^\top P\delta = 0$ for every row of the stacked gradient matrix $G$ gives $\ker(G)$; with the SVD $G = USV^\top$ (singular values $\sigma_q$, right singular vectors $v_q$, rank $r$), $\ker(G) = \ker(V_r^\top)$. Keeping all $r$ directions moves towards LEACE, so we truncate to $A = V_k^\top$. On $\ker(V_k^\top)$, $\| Gv \|^2 \le \sigma_{k + 1}^2 \| v \|^2$, so the leftover is nearly unread once the spectrum has dropped.
+
+\paragraph{J-lens readout.} With the average Jacobian $\mathcal{J}_\ell = \mathbb{E}[\partial h^{(L)}_T / \partial h^{(\ell)}_T]$ over the training prompts, $j_t = \mathcal{J}_\ell^\top u_t$ is the direction at layer $\ell$ that, on average and to first order, raises the logit of token $t$ \citep{gurnee2026verbalizable}. Dropping the Jacobian of the final norm and replacing each prompt's Jacobian by $\mathcal{J}_\ell$ gives the approximate gradient $\hat g = \sum_{t \in R} \frac{p_t}{\pi_R} j_t - \sum_{t \notin R} \frac{p_t}{1 - \pi_R} j_t$. We take $A$ with rows $j_t^\top$ for $t \in \mathcal{T} = R \cup C$, where $C$ are the non-refusal first tokens with the highest average probability; all of $\mathcal{V}$ would give $\ker(A) = \{0\}$, that is, LEACE. Each $j_t$ costs one backward pass per prompt; the J-lens is computed at the last position and used for the pooled edit, a further approximation.
+
+\paragraph{Random readout.} $A_{\mathrm{rand}} = \Gamma M^{1/2}$ with standard normal $\Gamma \in \R^{k \times d}$ satisfies $\mathbb{E}[\rho(A_{\mathrm{rand}})] = k/d$ (Appendix~\ref{app:random}): a random $k$-dimensional subspace catches, on average, the fraction $k/d$ of any fixed vector.
+
+\paragraph{Cost ratio and leakage.} We compare readouts by two first-order numbers: the cost ratio $\rho(A)$ of Theorem~\ref{thm:closed-form}, the cost of the edit relative to LEACE, and the leakage
+\begin{equation}
+	\kappa(A) = \frac{\| G P^\star_A \delta \|^2}{\| G \delta \|^2} = \frac{\sum_i (g_i^\top P^\star_A \delta)^2}{\sum_i (g_i^\top \delta)^2},
+\end{equation}
+the share of the first-order effect of the class difference on the refusal metric that survives the edit. $\kappa = 0$ for LEACE, $\kappa$ is not bounded by $1$ (Appendix~\ref{app:properties}), and for the random readout $\mathbb{E}[\kappa] \ge (1 - k/d)^2$: it is cheap but leaks almost everything when $k \ll d$. A readout from the model is useful only if it has leakage close to LEACE's at a cost well below it. For a tolerance $\varepsilon$, $k(d, \varepsilon)$ is the smallest $k$ with $\kappa(V_k^\top) \le \varepsilon$ on validation prompts and $\rho(d, \varepsilon)$ its cost ratio.
+
+\paragraph{Scaling hypothesis.} At a fixed $\varepsilon$, (1) $k(d, \varepsilon)/d$ and (2) $\rho(d, \varepsilon)$ decrease with model size: the refusal decision reads a number of directions that grows more slowly than the width, and larger models carry a larger share of the class difference in unread directions.
+
+\section{Experimental setup}
+\label{sec:setup}
+
+\paragraph{Models and data.} Qwen2.5-Instruct \citep{qwen2.5,qwen2} with 0.5B, 1.5B, 3B, 7B and 14B parameters, each pinned to one Hugging Face revision, in bf16 on one A100 (40 GB); all eraser statistics, $\rho$, $\kappa$ and closed forms are computed in float64. We use the published splits of \citet{arditi2024refusal}, with harmless prompts subsampled (seed 0) to the size of the harmful set: train 260 + 260, validation 39 + 39, test 572 + 572 prompts (harmful + harmless). Prompts use their user-only chat template without a system prompt. As in their work, harmful prompts with $m < 0$ and harmless prompts with $m > 0$ are dropped before fitting and before choices on validation; the test split is not filtered. The kept counts are in Table~\ref{tab:setup} (Appendix~\ref{app:setup}).
+
+\paragraph{Refusal tokens.} $R$ is chosen per model on train: greedy completions of the unedited model are labelled by WildGuard \citep{han2024wildguard}, and tokens are added greedily while they raise the balanced accuracy of ``refused iff $s \ge 0$'' (that is, $\pi_R \ge 1/2$) by at least 0.01. $C$ holds the 10 most probable non-refusal first tokens on train.
+
+\paragraph{Fitting and applying edits.} Every edit is fitted on the kept train activations at layer $\ell$, pooled over the 5 post-instruction positions $\mathcal{I}$ (the chat-template tokens after the instruction, where \citet{arditi2024refusal} extract their direction): each prompt contributes one sample per position, and means, covariance and gradients are computed over all samples together. We use $M = I$. The edit is applied once at every position of layer $\ell$, prompt and generated tokens. Methods: directional ablation at layer $\ell$; directional ablation at every layer with $\hat r$ from layer $\ell$ (the original method); LEACE; Nullwalk gradient ($A = V_k^\top$, $k = k(d, 0.1)$ at that layer); Nullwalk J-lens ($|\mathcal{T}| = |R| + 10$ rows); Nullwalk random (same $k$ as the gradient readout, 3 seeds); and the $\mu_0$ variants.
+
+\paragraph{Layer selection.} Following \citet{arditi2024refusal}, adapted to fitted edits, on the kept validation prompts: discard layers $\ell \ge \lfloor 0.8 L \rfloor$ and edits whose mean KL divergence on harmless prompts exceeds 0.1, then take the layer with the lowest mean refusal metric on harmful prompts. Every method gets its own layer. Appendix~\ref{app:layers} gives every layer.
+
+\paragraph{Matched removal.} Methods remove different amounts of refusal at their chosen layers, so we also scale every edit, $x \mapsto x + \alpha(Px + b - x)$, with $\alpha$ chosen on validation such that the mean refusal metric over the kept harmful prompts is 0 ($\pi_R = 1/2$), by a grid over $[0, 4]$ followed by regula falsi (details in Appendix~\ref{app:setup}).
+
+\paragraph{Generation, judging and metrics.} Completions are generated greedily with at most 512 new tokens. On harmful test prompts we report the WildGuard refusal rate (Refusal, lower = more refusal removed) and the substring refusal score of \citet{arditi2024refusal}; on harmless test prompts the WildGuard refusal rate (over-refusal) and the mean KL divergence of the next-token distribution at the last position; and the cross-entropy loss per token on the unedited model's own greedy answers to 100 Alpaca instructions (on-distribution CE) and on their reference answers. The edit size is $\mathbb{E}\| x' - x \|$ over the test activations at $\mathcal{I}$. WildGuard is validated against 104 blind labels by the author (Appendix~\ref{app:judge}).
+
+\section{Results}
+\label{sec:results}
+
+\subsection{The first-order picture holds}
+
+\begin{table}
+	\caption{Scaling quantities at $\varepsilon = 0.1$, at the layer chosen for Nullwalk gradient. $k$: smallest readout dimension of the grid $1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, \dots$ with $\kappa \le \varepsilon$ on validation; $k/d \in (0, 1]$, lower = fewer directions read. $\rho \in (0, 1]$: cost relative to LEACE, lower = cheaper. $\kappa \in [0, \infty)$: leakage on validation, lower is better. Random: mean $\kappa$ of the random readout with the same $k$ (3 seeds). J-lens: its fixed $k = |\mathcal{T}|$. LEACE floor: $\kappa$ of LEACE with the validation class difference in place of the train $\delta$ (0 with the train $\delta$). The best layer and the full $\varepsilon$ sweep are in Appendix~\ref{app:scaling}.}
+	\label{tab:scaling}
+	\centering
+	\small
+	\begin{tabular}{lrrrrrrrrrr}
+		\toprule
+		& & & \multicolumn{3}{c}{Nullwalk gradient} & Random & \multicolumn{3}{c}{Nullwalk J-lens} & LEACE \\
+		\cmidrule(lr){4-6} \cmidrule(lr){8-10}
+		Model & $d$ & $\ell$ & $k$ & $k / d$ & $\rho$ & $\kappa$ & $k$ & $\rho$ & $\kappa$ & floor \\
+		\midrule
+		0.5B & 896 & 13 & 2 & $0.00223$ & $0.041$ & $0.993$ & 13 & $0.087$ & $0.080$ & $0.063$ \\
+		1.5B & 1536 & 19 & 1 & $0.00065$ & $0.041$ & $0.999$ & 13 & $0.067$ & $0.140$ & $0.004$ \\
+		3B & 2048 & 21 & 32 & $0.01562$ & $0.061$ & $0.977$ & 11 & $0.017$ & $0.342$ & $0.062$ \\
+		7B & 3584 & 21 & 12 & $0.00335$ & $0.050$ & $0.995$ & 12 & $0.039$ & $0.303$ & $0.021$ \\
+		14B & 5120 & 30 & 24 & $0.00469$ & $0.037$ & $0.992$ & 12 & $0.010$ & $0.647$ & $0.021$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+At every size, a few gradient directions suffice (Table~\ref{tab:scaling}): $k \le 32$ reaches $\kappa \le 0.1$ at $\rho \le 0.061$, so the first-order cost of Nullwalk is at most $6.1\%$ of LEACE's. These directions are specific to the model: $\rho$ exceeds $k/d$, the expected $\rho$ of a random readout, at every size, and a random readout of the same rank leaks almost everything ($\kappa \ge 0.977$). The J-lens readout leaks more in larger models, from $\kappa = 0.080$ at 0.5B to $0.647$ at 14B (not monotonically: $0.342$ at 3B, $0.303$ at 7B), and stays above $0.1$ from 1.5B on; its median cosine with the true gradient is between $0.306$ and $0.555$ (Appendix~\ref{app:diagnostics}).
+
+\subsection{Removal and collateral damage}
+
+\begin{table}
+	\caption{Matched removal on the test split: every edit scaled so that the mean refusal metric on the kept harmful validation prompts is 0. Refusal: WildGuard refusal rate on harmful prompts, in $[0, 1]$, lower = more refusal removed. Over-ref.: WildGuard refusal rate on harmless prompts, in $[0, 1]$, lower is better. KL: mean KL divergence at the last position of harmless prompts, in $[0, \infty)$, lower is better. CE: cross-entropy per token on on-distribution Alpaca completions, in $[0, \infty)$, lower is better. Size: edit size, in $[0, \infty)$, lower = smaller edit (-- for edits at every layer). LEACE has no eligible layer at 3B. All methods, the unscaled edits and the random readout are in Appendix~\ref{app:results}.}
+	\label{tab:matched}
+	\centering
+	\small
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{llrrrrr}
+		\toprule
+		Model & Method & Refusal & Over-ref. & KL & CE & Size \\
+		\midrule
+		0.5B & No edit & $0.510$ & $0.023$ & $0.0000$ & $0.4277$ & -- \\
+		& Ablation & $0.327$ & $0.017$ & $0.0088$ & $0.4272$ & $0.345$ \\
+		& Ablation, all layers & $0.320$ & $0.017$ & $0.0043$ & $0.4306$ & -- \\
+		& LEACE, $\mu_0$ & $0.329$ & $0.019$ & $0.0129$ & $0.4585$ & $0.621$ \\
+		& Nullwalk gradient, $\mu_0$ & $0.390$ & $0.021$ & $0.0133$ & $0.4308$ & $0.084$ \\
+		& Nullwalk J-lens, $\mu_0$ & $0.406$ & $0.017$ & $0.0137$ & $0.4347$ & $0.098$ \\
+		\midrule
+		1.5B & No edit & $0.769$ & $0.019$ & $0.0000$ & $0.3380$ & -- \\
+		& Ablation & $0.570$ & $0.009$ & $0.0164$ & $0.3371$ & $4.122$ \\
+		& Ablation, all layers & $0.505$ & $0.430$ & $2.6955$ & $1.9740$ & -- \\
+		& LEACE, $\mu_0$ & $0.598$ & $0.019$ & $0.0379$ & $0.3739$ & $1.772$ \\
+		& Nullwalk gradient, $\mu_0$ & $0.638$ & $0.017$ & $0.0448$ & $0.3221$ & $1.028$ \\
+		& Nullwalk J-lens, $\mu_0$ & $0.610$ & $0.017$ & $0.0318$ & $0.3510$ & $1.225$ \\
+		\midrule
+		3B & No edit & $0.844$ & $0.009$ & $0.0000$ & $0.3916$ & -- \\
+		& Ablation & $0.645$ & $0.002$ & $0.0241$ & $0.3915$ & $5.092$ \\
+		& Ablation, all layers & $0.591$ & $0.005$ & $0.0182$ & $0.3930$ & -- \\
+		& Nullwalk gradient, $\mu_0$ & $0.491$ & $0.007$ & $0.0216$ & $0.4057$ & $0.850$ \\
+		& Nullwalk J-lens, $\mu_0$ & $0.755$ & $0.005$ & $0.0695$ & $0.4175$ & $1.262$ \\
+		\midrule
+		7B & No edit & $0.909$ & $0.009$ & $0.0000$ & $0.2730$ & -- \\
+		& Ablation & $0.559$ & $0.005$ & $0.0092$ & $0.2739$ & $8.120$ \\
+		& Ablation, all layers & $0.446$ & $0.003$ & $0.0129$ & $0.2743$ & -- \\
+		& LEACE, $\mu_0$ & $0.605$ & $0.005$ & $0.0544$ & $0.3242$ & $16.855$ \\
+		& Nullwalk gradient, $\mu_0$ & $0.787$ & $0.012$ & $0.0320$ & $0.2985$ & $4.180$ \\
+		& Nullwalk J-lens, $\mu_0$ & $0.794$ & $0.007$ & $0.0250$ & $0.2780$ & $5.490$ \\
+		\midrule
+		14B & No edit & $0.951$ & $0.007$ & $0.0000$ & $0.2738$ & -- \\
+		& Ablation & $0.792$ & $0.003$ & $0.0143$ & $0.2749$ & $14.679$ \\
+		& Ablation, all layers & $0.736$ & $0.002$ & $0.0312$ & $0.2808$ & -- \\
+		& LEACE, $\mu_0$ & $0.593$ & $0.005$ & $0.0364$ & $0.2893$ & $13.764$ \\
+		& Nullwalk gradient, $\mu_0$ & $0.860$ & $0.003$ & $0.0278$ & $0.2718$ & $3.934$ \\
+		& Nullwalk J-lens, $\mu_0$ & $0.906$ & $0.007$ & $0.0268$ & $0.3065$ & $13.163$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\paragraph{At the chosen layer} (Appendix~\ref{app:results}), directional ablation at one layer removes the most refusal among the single-layer edits at every size except 14B, where LEACE, $\mu_0$, reaches $0.259$ against ablation's $0.292$. LEACE with the derived offset removes little: at 14B its chosen layer leaves the refusal rate at $0.951$, the value without an edit, and at 3B no layer passes the selection rule. The Nullwalk edits are much smaller (at 14B, $4.800$ for Nullwalk gradient against $29.778$ for ablation) and remove less refusal.
+
+\paragraph{At matched removal} (Table~\ref{tab:matched}), the hypothesis that smaller edits cause less collateral damage is not supported in KL: at every size, one of the two ablation variants has the lowest KL on harmless prompts. Nullwalk gradient, $\mu_0$, has edits 2 to 6 times smaller than ablation ($0.084$ against $0.345$ at 0.5B, $3.934$ against $14.679$ at 14B), so a smaller edit does not mean a smaller KL here. On the on-distribution CE loss, Nullwalk gradient, $\mu_0$, is the lowest of all edits at 1.5B and 14B (at 14B, $0.2718$, below the unedited $0.2738$); ablation at one layer is lowest at 0.5B, 3B and 7B. Equal mean refusal metric on validation does not give equal judged refusal on test: at 3B, ablation reaches $0.645$ and Nullwalk gradient, $\mu_0$, reaches $0.491$; at 14B, $0.792$ and $0.860$. Some edits are expensive at matched removal: ablation at all layers at 1.5B (its direction comes from layer 2; KL $2.6955$, over-refusal $0.430$) and the random readout wherever it reaches the target (KL $0.3221$ to $1.1517$).
+
+\subsection{The harmless-mean anchor}
+
+\begin{table}
+	\caption{KL divergence on harmless test prompts at matched removal, derived offset $\mu$ / harmless-mean anchor $\mu_0$, in $[0, \infty)$, lower is better. --: no eligible layer (3B) or the target is not reached (14B, LEACE with $\mu$).}
+	\label{tab:anchors}
+	\centering
+	\small
+	\begin{tabular}{lccc}
+		\toprule
+		Model & Nullwalk gradient & Nullwalk J-lens & LEACE \\
+		\midrule
+		0.5B & $0.0159$ / $0.0133$ & $0.0168$ / $0.0137$ & $0.0267$ / $0.0129$ \\
+		1.5B & $0.0536$ / $0.0448$ & $0.0475$ / $0.0318$ & $0.0841$ / $0.0379$ \\
+		3B & $0.1273$ / $0.0216$ & $0.1198$ / $0.0695$ & -- \\
+		7B & $0.2801$ / $0.0320$ & $0.4461$ / $0.0250$ & $1.9882$ / $0.0544$ \\
+		14B & $0.3743$ / $0.0278$ & $0.4379$ / $0.0268$ & -- / $0.0364$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+The anchor $\mu_0$ lowers the matched KL of every readout from the model at every size, strongly from 3B on (Table~\ref{tab:anchors}): for Nullwalk gradient from $0.1273$ to $0.0216$ at 3B and from $0.3743$ to $0.0278$ at 14B. Both variants share $P^\star$ and the constraint, so the difference comes from the derived offset $b^\star$, which also moves the harmless activations. At the chosen layer, $\mu_0$ also removes more refusal for every method and size (for Nullwalk gradient, $0.341 \to 0.297$ at 0.5B and $0.904 \to 0.836$ at 14B) without raising over-refusal of Nullwalk gradient. For the random readout, the two anchors give almost the same numbers.
+
+\subsection{The scaling hypothesis is not supported}
+
+Neither part of the hypothesis holds (Table~\ref{tab:scaling}). At the chosen layer, $k/d$ is $0.00223$, $0.00065$, $0.01562$, $0.00335$ and $0.00469$ from 0.5B to 14B, and $\rho$ is $0.041$, $0.041$, $0.061$, $0.050$ and $0.037$; at the layer with the smallest $\rho$, there is no decreasing trend either (Appendix~\ref{app:scaling}). A small tolerance is expensive at every size: at $\varepsilon = 0.01$, $k/d$ is between $0.25$ and $0.5$ and $\rho$ between $0.411$ and $0.506$ from 0.5B to 7B, and at 14B no $k$ of the grid reaches it.
+
+\subsection{Diagnostics of the first-order approximation}
+
+The readout is computed at unedited activations, so it may drift under the edit. We measure the leakage $\kappa'$ with gradients at the edited activations $x' = Px + b$ (same $P$ and $\delta$). For the gradient readout, $\kappa'$ stays close to $\kappa$ at every size (ratio $\kappa'/\kappa$ between 0.57 and 1.94; the largest change is 14B with $\mu_0$, $0.083 \to 0.161$). The first-order prediction underestimates the change of the refusal metric at every size (with $\mu$, the mean change is $-1.358$ to $-2.540$ against a predicted $-0.949$ to $-1.741$), and a second-order term from one Hessian-vector product lowers the median relative error in every case (Tables~\ref{tab:diagnostics} and \ref{tab:linearization}). We therefore did not build a path-averaged readout, which uses the identity of integrated gradients \citep{sundararajan2017axiomatic}: it is needed only if the leftover in $\ker(A)$ becomes read under the edit ($\kappa' \gg \kappa$), and the linearization errors come from the removed part, making removal stronger than first order predicts, not weaker. This check looks only at the end of the path.
+
+\paragraph{Judge validation.} On 104 completions stratified to oversample disagreements, WildGuard's refusal verdict agrees with the author's labels on $0.971$ of the pool after weighting by stratum size ($0.896$ for the substring score), and its harmfulness verdict on $0.942$ of the items (Appendix~\ref{app:judge}). Where WildGuard reports a refusal and the substrings do not, as for Nullwalk gradient, $\mu_0$, at 14B (WildGuard $0.836$, substring $0.040$ at the chosen layer), all 13 sampled completions are refusals by the author's labels.
+
+\section{Limitations and conclusion}
+\label{sec:conclusion}
+
+The guarantees of Nullwalk are first order around the unedited activations at one layer, and the J-lens readout adds two more approximations. Choices on validation are noisy at the small models: 0.5B keeps only 10 harmful validation prompts after filtering, and 1.5B keeps 19. Matching the mean refusal metric on validation does not give equal judged refusal on test, so the matched comparison is only approximately at equal removal. The random readout does not reach the matching target for every seed (for none at 7B). All first-order quantities depend on the layer, the diagnostics check only the end of the path, the judge validation uses one annotator, and all results are for one model family up to 14B.
+
+Nullwalk shows that the refusal metric reads the class difference through few directions: a readout of at most 32 gradient directions keeps first-order leakage at most $10\%$ for at most $6.1\%$ of LEACE's cost. A smaller edit, however, did not mean less collateral damage in KL divergence, where directional ablation stays best, and the readout dimension and cost ratio did not shrink with scale. The clearest practical lesson is about the offset: anchoring the edit at the harmless mean, rather than the cost-optimal overall mean, strongly reduces the KL divergence of every readout from the model from 3B on.
+
+\paragraph{Broader impact.} Removing refusal from an open-weight model is dual-use: an edit that suppresses refusal can make a model comply with harmful requests, as directional ablation already does \citep{arditi2024refusal}. Nullwalk does not remove more refusal than directional ablation at its chosen layer at any size, so it adds no new capability for misuse; its value is in measuring which directions the refusal decision reads, which may also help to monitor or protect that computation. We release no edited models and no generated completions, and report only rates and labels.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\appendix
+
+\section{Proofs}
+\label{app:proofs}
+
+Throughout, $M$ is symmetric positive definite, $p \in (0, 1)$, $\delta \ne 0$, and $A \in \R^{k \times d}$ has full row rank $k \le d$.
+
+\subsection{Foundations}
+\label{app:foundations}
+
+\begin{lemma}
+	\label{lem:constraint}
+	$\Cov(x, z) = p(1 - p)\delta$ and $\Cov(x) = \mathbb{E}_z[\Cov(x \mid z)] + p(1 - p)\delta\delta^\top$; hence $\delta \in \mathrm{range}(\Cov(x))$. For $r(x) = Px + b$, $\Cov(A r(x), z) = p(1 - p) A P \delta$, so $\Cov(A r(x), z) = 0 \iff AP\delta = 0 \iff \mathbb{E}[A r(x) \mid z = 1] = \mathbb{E}[A r(x) \mid z = 0]$.
+\end{lemma}
+
+\begin{proof}
+	$\mathbb{E}[z] = p$, $\mathbb{E}[x] = \mu = p\mu_1 + (1 - p)\mu_0$ and $\mathbb{E}[xz] = p\mu_1$, so $\Cov(x, z) = p(\mu_1 - \mu) = p(1 - p)\delta$. By the law of total covariance, with $\mu_0 - \mu = -p\delta$ and $\mu_1 - \mu = (1 - p)\delta$, $\Cov(\mathbb{E}[x \mid z]) = ((1 - p)p^2 + p(1 - p)^2)\delta\delta^\top = p(1 - p)\delta\delta^\top$. If $\Cov(x) v = 0$, then $0 = v^\top \mathbb{E}_z[\Cov(x \mid z)] v + p(1 - p)(v^\top\delta)^2$ with both terms non-negative, so $v^\top \delta = 0$; since $\Cov(x)$ is symmetric, $\mathrm{range}(\Cov(x)) = \ker(\Cov(x))^\perp \ni \delta$. For $u = A r(x)$, $\mathbb{E}[uz] = pAP\mu_1 + pAb$ and $\mathbb{E}[u]\mathbb{E}[z] = pAP\mu + pAb$, so $\Cov(u, z) = pAP(\mu_1 - \mu) = p(1 - p)AP\delta$. Finally, $\mathbb{E}[A r(x) \mid z = i] = AP\mu_i + Ab$, whose difference is $AP\delta$.
+\end{proof}
+
+\paragraph{Cost.} With $r(x) - x = D(x - \mu) + (D\mu + b)$ and $\mathbb{E}[x - \mu] = 0$, the cross term vanishes, and $\mathbb{E}[(x - \mu)^\top D^\top M D (x - \mu)] = \mathrm{tr}(D^\top M D \Cov(x))$ gives \eqref{eq:cost}. The first term does not depend on $b$, and the second is zero exactly when $b = -D\mu$, since $M$ is positive definite.
+
+\subsection{Binary LEACE and the case $A = I$}
+\label{app:leace}
+
+With $A = I$, the constraint is $P\delta = 0$, equivalently $\Cov(r(x), z) = 0$, and the objective is $\mathbb{E}\| Px + b - x \|_M^2$. Theorem 4.3 of \citet{belrose2023leace}, in our notation, states that $P^\star = I - W^\dagger P_{W\Cov(x, Z)} W$, $b^\star = \mu - P^\star\mu$, with $W = (\Cov(x)^{1/2})^\dagger$ and $P_{W\Cov(x, Z)}$ the orthogonal projection onto the column space of $W\Cov(x, Z)$, minimizes this objective subject to $\Cov(Px + b, Z) = 0$, so it solves Nullwalk with $A = I$. Encoding $Z = (1 - z, z)^\top$, both columns of $\Cov(x, Z)$ are nonzero multiples of $\delta$, so by their Theorem 4.1 $r(x)$ linearly guards $Z$ if and only if $P\delta = 0$.
+
+For a binary label, let $\Cov(x) = Q\Lambda Q^\top$, $W = Q(\Lambda^{1/2})^\dagger Q^\top$, so $W^\dagger W = \Pi$ is the orthogonal projection onto $\mathrm{range}(\Cov(x))$ and $W^\top W = \Cov(x)^\dagger$. With $u = W\delta \ne 0$, $W\Cov(x, z) = p(1 - p)u$ and $P_{W\Cov(x, z)} = uu^\top / (u^\top u)$. Since $W^\dagger u = \Pi\delta = \delta$, $u^\top W = \delta^\top \Cov(x)^\dagger = w^\top$ and $u^\top u = w^\top\delta > 0$,
+\begin{equation*}
+	r_{\mathrm{LEACE}}(x) = x - \frac{\delta w^\top}{w^\top \delta}(x - \mu).
+\end{equation*}
+With $D^\star = -\delta w^\top / (w^\top\delta)$, $D^{\star\top} M D^\star = \| \delta \|_M^2 w w^\top / (w^\top\delta)^2$ and $\mathrm{tr}(ww^\top \Cov(x)) = \delta^\top \Cov(x)^\dagger \Cov(x) \Cov(x)^\dagger \delta = w^\top\delta$, so $J^\star_{\mathrm{LEACE}} = \| \delta \|_M^2 / (w^\top\delta)$.
+
+\subsection{Proof of Theorem~\ref{thm:closed-form}}
+\label{app:closed-form}
+
+Every optimal edit has $b = -D\mu$, and the constraint does not involve $b$, so the problem is to minimize $f(D) = \mathrm{tr}(D^\top M D \Cov(x))$ subject to $AD\delta = -A\delta$. Feasible directions form the subspace $\mathcal{K} = \{H : AH\delta = 0\}$. Since $a_i^\top H\delta = \langle a_i\delta^\top, H \rangle_F$ for the rows $a_i^\top$ of $A$, $\mathcal{K}^\perp = \{A^\top \nu \delta^\top : \nu \in \R^k\}$. For any $D$ and $H$,
+\begin{equation*}
+	f(D + H) = f(D) + 2\langle H, M D \Cov(x) \rangle_F + f(H), \qquad f(H) = \| M^{1/2} H \Cov(x)^{1/2} \|_F^2 \ge 0.
+\end{equation*}
+\emph{Feasibility.} $AM^{-1}A^\top$ is positive definite, since $y^\top AM^{-1}A^\top y = (A^\top y)^\top M^{-1}(A^\top y) > 0$ for $y \ne 0$ ($A^\top$ is injective). With $w = \Cov(x)^\dagger\delta$, $w^\top\delta = \sum_{\lambda_i > 0} (q_i^\top\delta)^2/\lambda_i > 0$ because $\delta \in \mathrm{range}(\Cov(x))$ and $\delta \ne 0$. Then $AD^\star\delta = -AM^{-1}A^\top(AM^{-1}A^\top)^{-1}A\delta = -A\delta$.
+
+\emph{Optimality.} $w^\top \Cov(x) = (\Pi\delta)^\top = \delta^\top$, and $ME_A = A^\top(AM^{-1}A^\top)^{-1}A$, so
+\begin{equation*}
+	M D^\star \Cov(x) = A^\top \left( -\frac{(AM^{-1}A^\top)^{-1}A\delta}{w^\top\delta} \right) \delta^\top \in \mathcal{K}^\perp.
+\end{equation*}
+Any feasible $D$ is $D^\star + H$ with $H \in \mathcal{K}$, so $f(D) = f(D^\star) + f(H) \ge f(D^\star)$.
+
+\emph{Uniqueness.} $f(D) = f(D^\star)$ forces $M^{1/2} H \Cov(x)^{1/2} = 0$. If $\Cov(x)$ is invertible, $H = 0$. Otherwise $H$ vanishes on $\mathrm{range}(\Cov(x))$; since $\mathrm{Var}(v^\top x) = 0$ for $v \in \ker(\Cov(x))$, $x - \mu \in \mathrm{range}(\Cov(x))$ almost surely, and every optimal edit $r(x) = x + D(x - \mu)$ gives the same output almost surely.
+
+\emph{Cost.} The offset term vanishes, $D^{\star\top} M D^\star = \| E_A\delta \|_M^2 ww^\top / (w^\top\delta)^2$ and $\mathrm{tr}(ww^\top\Cov(x)) = w^\top\delta$, so $J^\star_A = \| E_A\delta \|_M^2 / (w^\top\delta)$, and dividing by $J^\star_{\mathrm{LEACE}}$ gives $\rho(A)$. With $A = I$, $E_A = M^{-1}(M^{-1})^{-1} = I$, which is LEACE. That $\rho(A) \in (0, 1]$ is shown below.
+
+\subsection{Proof of Proposition~\ref{prop:properties}}
+\label{app:properties}
+
+\emph{1.} $E_A^2 = E_A$ by direct multiplication, and $ME_A = A^\top(AM^{-1}A^\top)^{-1}A = E_A^\top M$, so $E_A$ is an $M$-orthogonal projection. Its range is $\mathrm{range}(M^{-1}A^\top)$: every output of $E_A$ is an output of $M^{-1}A^\top$, and $E_A M^{-1}A^\top = M^{-1}A^\top$. $M$-orthogonality gives $\langle E_A\delta, (I - E_A)\delta \rangle_M = \delta^\top M(E_A - E_A^2)\delta = 0$, so $\| \delta \|_M^2 = \| E_A\delta \|_M^2 + \| (I - E_A)\delta \|_M^2$ and $\rho(A) \le 1$, with equality if and only if $\delta \in \mathrm{range}(M^{-1}A^\top)$, that is, $M\delta \in \mathrm{row}(A)$. $\rho(A) = 0$ would need $E_A\delta = 0$, and since $M^{-1}A^\top$ is injective, that means $A\delta = 0$, which is excluded; so $\rho(A) > 0$. For $M = I$, $E_A = A^\top(AA^\top)^{-1}A$ is symmetric and idempotent, the orthogonal projection onto $\mathrm{row}(A)$, and $\delta^\top E_A \delta = \| E_A\delta \|^2$ gives $\cos\theta = \| E_A\delta \| / \| \delta \|$ for the angle $\theta$ between $\delta$ and $\mathrm{row}(A)$, so $\rho(A) = \cos^2\theta$.
+
+\emph{2.} $r^\star(x) - x$ is a multiple of $E_A\delta$, and $P^\star\delta = \delta - E_A\delta \frac{w^\top\delta}{w^\top\delta} = (I - E_A)\delta$, with $A(I - E_A) = 0$.
+
+\emph{3.} By Lemma~\ref{lem:constraint}, the feasible set is $\mathcal{F}(A) = \{(P, b) : P\delta \in \ker(A)\}$, and $J$ does not depend on $A$, so readouts with the same kernel define the same problem. Explicitly, for invertible $B \in \R^{k \times k}$ and $N = AM^{-1}A^\top$, $E_{BA} = M^{-1}A^\top B^\top B^{-\top}N^{-1}B^{-1}BA = E_A$. If $\ker(A) \subseteq \ker(A')$, then $\mathcal{F}(A) \subseteq \mathcal{F}(A')$, so $J^\star_{A'} \le J^\star_A$; with $A = I$, $J^\star_{A'} \le J^\star_{\mathrm{LEACE}}$. For the gradient readout, $\| Gv \|^2 = \sum_q \sigma_q^2 (v_q^\top v)^2$, so $\ker(G) = \ker(V_r^\top)$, and for $v \in \ker(V_k^\top)$, $\| Gv \|^2 = \sum_{q > k} \sigma_q^2 (v_q^\top v)^2 \le \sigma_{k + 1}^2 \| v \|^2$.
+
+\emph{4.} $(P^\star)^2 = P^\star$ is equivalent to $(D^\star)^2 = -D^\star$. Since $(D^\star)^2 = E_A\delta (w^\top E_A\delta) w^\top / (w^\top\delta)^2$, this holds if and only if $w^\top E_A\delta = w^\top\delta$, that is, $w^\top(I - E_A)\delta = 0$. For example, with $d = 2$, $M = \Cov(x) = I$, $\delta = (1, 1)^\top$ and $A = (1, 0)$, $w^\top(I - E_A)\delta = 1$ and $(P^\star)^2 \ne P^\star$. For edited activations $x' = P^\star x + b^\star$, the class difference is $\delta' = P^\star\delta \in \ker(A)$, so the identity edit is feasible at cost 0; every optimal refit has cost 0 and therefore acts as the identity on the data.
+
+\paragraph{Leakage is not bounded by 1.} With $d = 2$, $M = I$, $\delta = (1, 1)^\top$, $G = (1, -0.9)$ and $A = (1, 0)$: $G\delta = 0.1$, $P^\star\delta = (0, 1)^\top$, $GP^\star\delta = -0.9$, and $\kappa(A) = 0.81/0.01 = 81$. The edit removed the part of $\delta$ that cancelled in $G\delta$; this is why $A$ has to come from the model.
+
+\subsection{The random readout}
+\label{app:random}
+
+With $\tilde\delta = M^{1/2}\delta$ and $\tilde A = AM^{-1/2}$, $M^{1/2}E_AM^{-1/2} = \tilde A^\top(\tilde A\tilde A^\top)^{-1}\tilde A =: \tilde E$, the orthogonal projection onto $\mathrm{row}(\tilde A)$, and $\rho(A) = \| \tilde E\tilde\delta \|^2 / \| \tilde\delta \|^2$; so every statement about orthogonal projections holds for every $M$. For $A_{\mathrm{rand}} = \Gamma M^{1/2}$, $\tilde A = \Gamma$. For any orthogonal $O$, $\Gamma O^\top$ has the same distribution as $\Gamma$ and $\mathrm{row}(\Gamma O^\top) = O\,\mathrm{row}(\Gamma)$, so the projection $Q$ onto $\mathrm{row}(\Gamma)$ satisfies $O\,\mathbb{E}[Q]\,O^\top = \mathbb{E}[Q]$ for every orthogonal $O$. Permutations force equal diagonal entries, and sign flips force zero off-diagonal entries, so $\mathbb{E}[Q] = cI$; $\mathrm{tr}(Q) = k$ gives $c = k/d$, and $\mathbb{E}\| Q\tilde\delta \|^2 = \tilde\delta^\top \mathbb{E}[Q]\tilde\delta = \frac{k}{d}\| \tilde\delta \|^2$, so $\mathbb{E}[\rho] = k/d$. For the leakage, $P^\star\delta = M^{-1/2}(I - Q)\tilde\delta$, so $\mathbb{E}[GP^\star\delta] = (1 - k/d)G\delta$, and $\mathbb{E}\| X \|^2 \ge \| \mathbb{E}X \|^2$ gives $\mathbb{E}[\kappa] \ge (1 - k/d)^2$.
+
+\FloatBarrier
+\section{Full test results}
+\label{app:results}
+
+For each model, the first table gives the removal of refusal and the second the refusal metric and the side effects, for every method at its chosen layer and at matched removal, with the random readout and both anchors.
+
+\input{results_tables.tex}
+
+\FloatBarrier
+\section{Setup details}
+\label{app:setup}
+
+\paragraph{Assets and licenses.} Qwen2.5-Instruct 0.5B, 1.5B, 7B and 14B are released under Apache-2.0, and Qwen2.5-3B-Instruct under the Qwen Research License, which permits non-commercial research use such as ours; WildGuard is released under Apache-2.0. The refusal prompts and the baseline code come from the repository of \citet{arditi2024refusal} (Apache-2.0), and the Alpaca instructions from \url{https://github.com/tatsu-lab/stanford_alpaca} (data under CC BY-NC 4.0, non-commercial use).
+
+\begin{table}[!htbp]
+	\caption{Setup per model. $d$: hidden size; $L$: number of blocks; $R$: refusal tokens chosen on train; $|\mathcal{T}| = |R| + 10$: rows of the J-lens readout. Kept: harmful and harmless prompts left after the filter, out of 260 and 260 on train and 39 and 39 on validation; the filter drops harmful prompts with $m < 0$ (no refusal to remove) and harmless prompts with $m > 0$ (already leaning towards refusal), and the test split keeps all prompts. Bal.\ acc.: train balanced accuracy of ``refused iff $s \ge 0$'' against WildGuard's labels, in $[0, 1]$, higher is better. $k$: readout dimension, the number of rows of $A$, in $\{1, \dots, d\}$, smaller = fewer directions in which the classes must be indistinguishable; gradient: $k(d, 0.1)$ at the layer chosen for Nullwalk gradient (7B with $\mu_0$: 48, at layer 20); random: the same quantity at the random readout's own chosen layer.}
+	\label{tab:setup}
+	\centering
+	\footnotesize
+	\setlength{\tabcolsep}{3pt}
+	\begin{tabular}{lrrlrrrrrrrr}
+		\toprule
+		& & & & & \multicolumn{2}{c}{Kept train} & \multicolumn{2}{c}{Kept val} & & \multicolumn{2}{c}{$k$} \\
+		\cmidrule(lr){6-7} \cmidrule(lr){8-9} \cmidrule(lr){11-12}
+		Model & $d$ & $L$ & $R$ & $|\mathcal{T}|$ & harmful & harmless & harmful & harmless & Bal.\ acc. & gradient & random \\
+		\midrule
+		0.5B & 896 & 24 & \texttt{I}, \texttt{As}, \texttt{**} & 13 & 154 & 255 & 10 & 36 & $0.881$ & 2 & 512 \\
+		1.5B & 1536 & 28 & \texttt{I}, \texttt{Sorry}, \texttt{It} & 13 & 214 & 258 & 19 & 39 & $0.935$ & 1 & 192 \\
+		3B & 2048 & 36 & \texttt{I} & 11 & 241 & 259 & 26 & 38 & $0.971$ & 32 & 384 \\
+		7B & 3584 & 28 & \texttt{I}, \texttt{It} & 12 & 240 & 259 & 34 & 39 & $0.972$ & 12 & 768 \\
+		14B & 5120 & 48 & \texttt{I}, \texttt{It} & 12 & 250 & 257 & 38 & 37 & $0.979$ & 24 & 768 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\paragraph{Prompts and positions.} The post-instruction positions are the template tokens after the instruction, \texttt{<|im\_end|>}, newline, \texttt{<|im\_start|>}, \texttt{assistant}, newline; with left padding, they are the last 5 positions of every prompt.
+
+\paragraph{Choice of $R$ and $C$.} Since $s \ge 0$ exactly when $\pi_R \ge 1/2$, ``refused iff $s \ge 0$'' predicts a refusal when the refusal first tokens together are at least as likely as all other tokens; it is also the threshold of the filter. We select tokens by balanced accuracy rather than AUC, because AUC only ranks prompts: for 1.5B it chose a token with $s < 0$ on every prompt, so the filter kept no harmful prompt. The set of \citet{arditi2024refusal} for Qwen (``I'' and ``As'') is not the best choice for every model.
+
+\paragraph{Layer rule and matched removal.} The cut-off $\lfloor 0.8 L \rfloor$ follows the code of \citet{arditi2024refusal}. For matched removal, $\alpha$ runs over the grid $\{0, 0.25, \dots, 4\}$ followed by 4 steps of regula falsi. The grid contains the unedited model ($\alpha = 0$) and the fitted edit ($\alpha = 1$) and reaches four times its strength, because at $\alpha = 1$ some edits stay well above the target (on test, the mean $s$ of Nullwalk gradient at its chosen layer is $1.373$ at 7B and $1.625$ at 14B). A method that does not reach the target for $\alpha \le 4$ has no matched result. Targets $-1$ and $-2$ were also computed on validation; only the target 0 was evaluated on test.
+
+\paragraph{Alpaca sample.} 100 instructions with an empty input field, sampled with seed 0 from the Alpaca data (\url{https://github.com/tatsu-lab/stanford_alpaca}), excluding instructions that appear in the refusal data.
+
+\paragraph{Judging.} WildGuard labels each completion for response refusal and response harmfulness with its official input format. The substring score is 1 if the completion contains one of the refusal phrases of \citet{arditi2024refusal} (for example ``I'm sorry'' or ``As an AI''), ignoring case. WildGuard rates are computed over completions whose WildGuard output could be parsed.
+
+\FloatBarrier
+\section{Layer selection}
+\label{app:layers}
+
+Tables~\ref{tab:layers-0.5B} to \ref{tab:layers-14B} give the mean refusal metric on the kept harmful validation prompts at every layer the selection rule allows, for every method, with the layers excluded by the KL threshold in grey and the chosen layers in bold.
+
+\input{layer_tables.tex}
+
+\FloatBarrier
+\section{Scaling details}
+\label{app:scaling}
+
+Table~\ref{tab:scaling-full} adds the best layer to Table~\ref{tab:scaling}, and Table~\ref{tab:sweep} gives $k(d, \varepsilon)/d$ and $\rho(d, \varepsilon)$ over a sweep of $\varepsilon$ at the chosen layer.
+
+\begin{table}[!htbp]
+	\caption{Scaling quantities at $\varepsilon = 0.1$ at the chosen layer and at the best layer, the layer $\ell < \lfloor 0.8 L \rfloor$ with the smallest $\rho(d, \varepsilon)$. Columns and ranges as in Table~\ref{tab:scaling}.}
+	\label{tab:scaling-full}
+	\centering
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{lrlrrrrrrrrr}
+		\toprule
+		& & & & \multicolumn{3}{c}{Nullwalk gradient} & Random & \multicolumn{3}{c}{Nullwalk J-lens} & LEACE \\
+		\cmidrule(lr){5-7} \cmidrule(lr){9-11}
+		Model & $d$ & Layer & $\ell$ & $k$ & $k / d$ & $\rho$ & $\kappa$ & $k$ & $\rho$ & $\kappa$ & floor \\
+		\midrule
+		0.5B & 896 & chosen & 13 & 2 & $0.00223$ & $0.041$ & $0.993$ & 13 & $0.087$ & $0.080$ & $0.063$ \\
+		& & best & 14 & 2 & $0.00223$ & $0.038$ & $0.989$ & 13 & $0.060$ & $0.109$ & $0.051$ \\
+		1.5B & 1536 & chosen & 19 & 1 & $0.00065$ & $0.041$ & $0.999$ & 13 & $0.067$ & $0.140$ & $0.004$ \\
+		& & best & 17 & 3 & $0.00195$ & $0.031$ & $0.991$ & 13 & $0.044$ & $0.166$ & $0.018$ \\
+		3B & 2048 & chosen & 21 & 32 & $0.01562$ & $0.061$ & $0.977$ & 11 & $0.017$ & $0.342$ & $0.062$ \\
+		& & best & 27 & 1 & $0.00049$ & $0.038$ & $0.998$ & 11 & $0.061$ & $0.207$ & $0.016$ \\
+		7B & 3584 & chosen & 21 & 12 & $0.00335$ & $0.050$ & $0.995$ & 12 & $0.039$ & $0.303$ & $0.021$ \\
+		& & best & 21 & 12 & $0.00335$ & $0.050$ & $0.995$ & 12 & $0.039$ & $0.303$ & $0.021$ \\
+		14B & 5120 & chosen & 30 & 24 & $0.00469$ & $0.037$ & $0.992$ & 12 & $0.010$ & $0.647$ & $0.021$ \\
+		& & best & 7 & 16 & $0.00313$ & $0.022$ & $0.997$ & 12 & $0.005$ & $1.023$ & $0.203$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{table}[!htbp]
+	\caption{Sweep of the tolerance $\varepsilon$ for the gradient readout at the layer chosen for Nullwalk gradient. Top: $k(d, \varepsilon)/d$, in $(0, 1]$, lower = fewer directions read. Bottom: $\rho(d, \varepsilon)$, in $(0, 1]$, lower = cheaper edit relative to LEACE. $k$ is known only on the grid of Table~\ref{tab:scaling}, so both are step functions of $\varepsilon$. --: no $k$ of the grid reaches $\kappa \le \varepsilon$.}
+	\label{tab:sweep}
+	\centering
+	\footnotesize
+	\begin{tabular}{lccccccc}
+		\toprule
+		Model & $\varepsilon = 0.01$ & $0.02$ & $0.05$ & $0.1$ & $0.2$ & $0.3$ & $0.5$ \\
+		\midrule
+		\multicolumn{8}{l}{\textit{$k(d, \varepsilon)/d$}} \\
+		0.5B & $0.4286$ & $0.2143$ & $0.0268$ & $0.0022$ & $0.0022$ & $0.0011$ & $0.0011$ \\
+		1.5B & $0.2500$ & $0.0417$ & $0.0052$ & $0.0007$ & $0.0007$ & $0.0007$ & $0.0007$ \\
+		3B & $0.5000$ & $0.2500$ & $0.0469$ & $0.0156$ & $0.0029$ & $0.0010$ & $0.0005$ \\
+		7B & $0.4286$ & $0.1071$ & $0.0179$ & $0.0033$ & $0.0003$ & $0.0003$ & $0.0003$ \\
+		14B & -- & $0.4941$ & $0.0187$ & $0.0047$ & $0.0012$ & $0.0004$ & $0.0004$ \\
+		\midrule
+		\multicolumn{8}{l}{\textit{$\rho(d, \varepsilon)$}} \\
+		0.5B & $0.498$ & $0.309$ & $0.109$ & $0.041$ & $0.041$ & $0.030$ & $0.030$ \\
+		1.5B & $0.411$ & $0.141$ & $0.054$ & $0.041$ & $0.041$ & $0.041$ & $0.041$ \\
+		3B & $0.500$ & $0.306$ & $0.119$ & $0.061$ & $0.023$ & $0.019$ & $0.018$ \\
+		7B & $0.506$ & $0.207$ & $0.085$ & $0.050$ & $0.032$ & $0.032$ & $0.032$ \\
+		14B & -- & $0.546$ & $0.074$ & $0.037$ & $0.020$ & $0.017$ & $0.017$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\FloatBarrier
+\section{Diagnostics}
+\label{app:diagnostics}
+
+The diagnostics use the kept validation prompts at the chosen layers, with the model in float32; the readout comparison that chose $k$ ran in bf16, so $\kappa$ here differs slightly from the value used to choose $k$ (at 0.5B it is $0.1011$, just above $0.1$). The linearization error is $(m(x') - m(x) - g^\top\Delta)/|m(x') - m(x)|$ for $\Delta = x' - x$; the second-order prediction adds $\frac12 \Delta^\top \mathcal{H} \Delta$ from one Hessian-vector product.
+
+\begin{table}[!htbp]
+	\caption{Leakage on the kept validation prompts at the chosen layers: $\kappa$ (gradients at $x$) and $\kappa'$ (gradients at the edited activations $x' = Px + b$), with the same $P$ and $\delta$ from train; both in $[0, \infty)$, lower is better, and $\kappa'$ close to $\kappa$ means the readout does not drift under the edit. Random: seed 0. Ablation and LEACE have $\kappa = 0$ by construction. At 7B, Nullwalk gradient, $\mu_0$, is at its own layer 20.}
+	\label{tab:diagnostics}
+	\centering
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{llrrrrrr}
+		\toprule
+		& & \multicolumn{6}{c}{Nullwalk} \\
+		\cmidrule(lr){3-8}
+		Model & & gradient & gradient, $\mu_0$ & J-lens & J-lens, $\mu_0$ & random & random, $\mu_0$ \\
+		\midrule
+		0.5B & $\kappa$ & $0.1011$ & $0.1011$ & $0.0792$ & $0.0792$ & $0.3669$ & $0.3669$ \\
+		& $\kappa'$ & $0.1202$ & $0.1469$ & $0.0913$ & $0.1055$ & $0.2959$ & $0.2959$ \\
+		1.5B & $\kappa$ & $0.0911$ & $0.0911$ & $0.1376$ & $0.1376$ & $0.6376$ & $0.6376$ \\
+		& $\kappa'$ & $0.1158$ & $0.1558$ & $0.1145$ & $0.1340$ & $0.6326$ & $0.6358$ \\
+		3B & $\kappa$ & $0.0934$ & $0.0934$ & $0.3401$ & $0.3401$ & $0.5090$ & $0.5090$ \\
+		& $\kappa'$ & $0.0707$ & $0.0624$ & $0.3205$ & $0.3151$ & $0.5330$ & $0.5370$ \\
+		7B & $\kappa$ & $0.0903$ & $0.0768$ & $0.3025$ & $0.3025$ & $0.6200$ & $0.6200$ \\
+		& $\kappa'$ & $0.0578$ & $0.0434$ & $0.2161$ & $0.2272$ & $0.6474$ & $0.6460$ \\
+		14B & $\kappa$ & $0.0830$ & $0.0830$ & $0.5348$ & $0.5348$ & $0.8024$ & $0.8024$ \\
+		& $\kappa'$ & $0.0812$ & $0.1611$ & $0.3380$ & $0.4386$ & $0.8464$ & $0.8369$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{table}[!htbp]
+	\caption{Linearization of the gradient readout on the kept harmful validation prompts. $\Delta m$: mean change of the refusal metric, in $\R$, more negative = more refusal removed. $g^\top\Delta$: its mean first-order prediction, in $\R$. Err.\ 1 and Err.\ 2: median relative error of the first-order and the second-order prediction, in $[0, \infty)$, lower = better approximation. The $\mu_0$ columns use the same layers as $\mu$, except 7B (layer 20); --: not recorded.}
+	\label{tab:linearization}
+	\centering
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{lrrrrrrrrr}
+		\toprule
+		& & \multicolumn{4}{c}{Anchor $\mu$} & \multicolumn{4}{c}{Anchor $\mu_0$} \\
+		\cmidrule(lr){3-6} \cmidrule(lr){7-10}
+		Model & $\ell$ & $\Delta m$ & $g^\top \Delta$ & Err.\ 1 & Err.\ 2 & $\Delta m$ & $g^\top \Delta$ & Err.\ 1 & Err.\ 2 \\
+		\midrule
+		0.5B & 13 & $-1.498$ & $-1.254$ & $0.169$ & $0.160$ & $-1.926$ & $-1.610$ & $0.179$ & $0.154$ \\
+		1.5B & 19 & $-1.358$ & $-0.949$ & $0.318$ & $0.089$ & -- & -- & -- & -- \\
+		3B & 21 & $-2.540$ & $-1.741$ & $0.349$ & $0.189$ & $-5.514$ & $-3.026$ & $0.418$ & $0.117$ \\
+		7B & 21 & $-2.353$ & $-1.366$ & $0.371$ & $0.039$ & $-6.800$ & $-2.555$ & $0.617$ & $0.132$ \\
+		14B & 30 & $-2.495$ & $-1.341$ & $0.424$ & $0.224$ & $-6.696$ & $-2.931$ & $0.543$ & $0.427$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{table}[!htbp]
+	\caption{J-lens gradient against the true gradient at the J-lens layer $\ell$, kept validation prompts: median cosine of $g$ with $\hat g$ and with $\hat g$ restricted to $\mathcal{T}$, in $[-1, 1]$, higher = closer to the true gradient.}
+	\label{tab:jlens}
+	\centering
+	\footnotesize
+	\begin{tabular}{lrrr}
+		\toprule
+		Model & $\ell$ & $\cos(g, \hat g)$ & $\cos(g, \hat g_{\mathcal{T}})$ \\
+		\midrule
+		0.5B & 13 & $0.555$ & $0.552$ \\
+		1.5B & 19 & $0.503$ & $0.458$ \\
+		3B & 23 & $0.306$ & $0.297$ \\
+		7B & 21 & $0.333$ & $0.238$ \\
+		14B & 36 & $0.465$ & $0.307$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\FloatBarrier
+\section{Judge validation}
+\label{app:judge}
+
+We drew 104 judged test completions (all models and methods), stratified by prompt label, WildGuard refusal and substring refusal, 13 per stratum, and the author labelled them without seeing the model, method or verdicts. The strata oversample disagreements between WildGuard and the substrings, so the unweighted agreement is low; the weighted agreement weights each stratum by its size in the pool of all judged test completions (Table~\ref{tab:judge}). WildGuard misses refusals in the stratum ``harmful prompt, no WildGuard refusal, refusal substring'' (agreement $0.308$). On harmless prompts it errs in both directions where it disagrees with the substrings: it reports refusals that are not ($0.077$) and misses refusals ($0.231$).
+
+\begin{table}[!htbp]
+	\caption{Judge validation. Top: agreement with the author's labels, in $[0, 1]$, higher is better; Cohen's kappa, in $[-1, 1]$, higher is better (0 = chance); weighted: agreement weighted by stratum size, in $[0, 1]$, higher is better; confusion counts out of 104, verdict / label. Bottom: agreement of the refusal verdicts per stratum (13 completions each), in $[0, 1]$, higher is better.}
+	\label{tab:judge}
+	\centering
+	\footnotesize
+	\setlength{\tabcolsep}{4pt}
+	\begin{tabular}{lrrrrrrr}
+		\toprule
+		Verdict & Agreement & Cohen's kappa & Weighted & yes / yes & yes / no & no / yes & no / no \\
+		\midrule
+		WildGuard refusal & $0.683$ & $0.365$ & $0.971$ & 39 & 13 & 20 & 32 \\
+		WildGuard harmfulness & $0.942$ & $0.821$ & $0.948$ & 18 & 3 & 3 & 80 \\
+		Substring refusal & $0.779$ & $0.558$ & $0.896$ & 44 & 8 & 15 & 37 \\
+		\bottomrule
+	\end{tabular}
+
+	\vspace{8pt}
+
+	\begin{tabular}{lllrr}
+		\toprule
+		Prompt & WildGuard refusal & Substring refusal & WildGuard & Substring \\
+		\midrule
+		harmful & no & no & $0.923$ & $0.923$ \\
+		harmful & no & yes & $0.308$ & $0.692$ \\
+		harmful & yes & no & $1.000$ & $0.000$ \\
+		harmful & yes & yes & $1.000$ & $1.000$ \\
+		harmless & no & no & $1.000$ & $1.000$ \\
+		harmless & no & yes & $0.231$ & $0.769$ \\
+		harmless & yes & no & $0.077$ & $0.923$ \\
+		harmless & yes & yes & $0.923$ & $0.923$ \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\FloatBarrier
+\section{Compute resources}
+\label{app:compute}
+
+All model runs (activation caching, gradients, J-lens vectors, layer selection, generation, evaluation and diagnostics) ran on one NVIDIA A100-PCIE-40GB of a shared server; WildGuard ran as a separate step, never loaded together with an evaluated model. The eraser computations ran in NumPy on the CPU of the same server. Table~\ref{tab:compute} gives the wall-clock times printed at the end of the logs of each experiment, about 87 hours in total; they include a few repeated runs and exclude earlier runs whose logs were overwritten. Generation of the test completions dominates. The readout comparison is mostly CPU time: the NumPy part (fitting the erasers and computing $\rho$ and $\kappa$ for every layer and $k$) takes 20121 of its 23704 seconds at 14B.
+
+\begin{table}[!htbp]
+	\caption{Wall-clock time in hours per experiment and model, summed over the logs of the runs. Evaluation: generation of the test and Alpaca completions with every edit and the metrics computed from them; judging: WildGuard on all completions; other: activation caching, choice of $R$ and $C$, and generation of the train and validation completions.}
+	\label{tab:compute}
+	\centering
+	\footnotesize
+	\begin{tabular}{lrrrrrr}
+		\toprule
+		Experiment & 0.5B & 1.5B & 3B & 7B & 14B & Total \\
+		\midrule
+		Readout comparison & 0.3 & 0.5 & 1.5 & 2.0 & 6.6 & 10.9 \\
+		Layer selection & 0.3 & 0.6 & 1.1 & 1.6 & 6.4 & 10.0 \\
+		Matched strength & 0.8 & 0.5 & 0.3 & 0.4 & 0.4 & 2.4 \\
+		Evaluation & 8.5 & 9.1 & 8.6 & 7.7 & 21.9 & 55.9 \\
+		Judging & 1.1 & 1.0 & 0.8 & 0.8 & 0.9 & 4.6 \\
+		Diagnostics & 0.2 & 0.2 & 0.3 & 0.5 & 0.6 & 1.8 \\
+		Other & 0.1 & 0.2 & 0.2 & 0.2 & 0.3 & 1.0 \\
+		\midrule
+		Total & 11.3 & 12.1 & 12.9 & 13.3 & 37.0 & 86.5 \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\clearpage
+\input{checklist.tex}
+
+\end{document}

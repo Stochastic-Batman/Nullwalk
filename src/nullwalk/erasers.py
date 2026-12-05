@@ -7,7 +7,7 @@ Directional ablation ("Refusal in Language Models Is Mediated by a Single Direct
 
 LEACE ("LEACE: Perfect linear concept erasure in closed form"), binary case: w = Cov(x)^+ delta, r(x) = x - delta w^T (x - mu) / (w^T delta)
 
-Nullwalk (documentation/paper.tex, "Nullwalk closed form"): E_A = M^{-1} A^T (A M^{-1} A^T)^{-1} A, r(x) = x - E_A delta w^T (x - mu) / (w^T delta); A = I gives LEACE
+Nullwalk (documentation/this_used_to_be_paper.tex, "Nullwalk closed form"): E_A = M^{-1} A^T (A M^{-1} A^T)^{-1} A, r(x) = x - E_A delta w^T (x - mu) / (w^T delta); A = I gives LEACE
 
 Cov(x) may be singular (fewer samples than d, correlated positions), so w uses the pseudoinverse with an explicit relative cutoff rcond; the edit is then unique only on range(Cov(x))
 

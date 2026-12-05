@@ -1,5 +1,5 @@
 """
-Compare readouts layer by layer with the two first-order numbers of paper.tex ("Comparison of readouts"): the cost ratio rho and the leakage kappa
+Compare readouts layer by layer with the two first-order numbers of this_used_to_be_paper.tex ("Comparison of readouts"): the cost ratio rho and the leakage kappa
 
 Every edit is fitted on the kept train prompts, pooled over the post-instruction positions, with M = I
 Readouts: gradient SVD V_k^T for a sweep of k, the J-lens rows j_t^T for t in R and C, and the random baseline Gamma for several seeds; LEACE and directional ablation as references

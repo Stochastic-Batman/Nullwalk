@@ -16,7 +16,7 @@ def random_logits(seed: int, batch: int = 6, scale: float = 3.0) -> torch.Tensor
     return scale * torch.randn(batch, V, generator=gen, dtype=torch.float64)
 
 
-# --- refusal_metric (the formula from paper.tex) ---
+# --- refusal_metric (the formula from this_used_to_be_paper.tex) ---
 
 
 def test_refusal_metric_is_the_log_odds_of_refusing():
@@ -29,7 +29,7 @@ def test_refusal_metric_is_the_log_odds_of_refusing():
 
 
 def test_refusal_metric_equals_the_difference_of_logsumexps():
-    # paper.tex: s(o) = log sum_{t in R} e^{o_t} - log sum_{t not in R} e^{o_t}
+    # this_used_to_be_paper.tex: s(o) = log sum_{t in R} e^{o_t} - log sum_{t not in R} e^{o_t}
     # EPS inside the logarithms changes this by at most EPS / pi_R + EPS / (1 - pi_R), since log(a + EPS) - log(a) <= EPS / a
     o = random_logits(1)
     not_R = [t for t in range(V) if t not in R]
@@ -45,7 +45,7 @@ def test_refusal_metric_shape_and_dtype():
 
 
 def test_refusal_metric_gradient_matches_the_derivation():
-    # paper.tex: ds/do_t = p_t / pi_R for t in R and -p_t / (1 - pi_R) otherwise (EPS changes this slightly)
+    # this_used_to_be_paper.tex: ds/do_t = p_t / pi_R for t in R and -p_t / (1 - pi_R) otherwise (EPS changes this slightly)
     o = random_logits(3, batch=1).requires_grad_(True)
     (g,) = torch.autograd.grad(refusal_metric(o, R).sum(), o)
 

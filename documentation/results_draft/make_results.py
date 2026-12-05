@@ -1,6 +1,7 @@
 import re
 import sys
 
+
 # rows: name | layer | refusal | substring | harmful | over-refusal | mean s | KL | CE alpaca | CE on-dist | edit size
 NAMES = {
     "baseline": "No edit",
@@ -166,7 +167,7 @@ def row(line: str) -> str:
     return lines
 
 
-def table(model: str, first: bool) -> str:
+def table(model: str, first: bool, neurips: bool = False) -> str:
     chosen, matched = DATA[model].strip().split("---")
     header = "\t\t\tMethod & $\\ell$ & Refusal & Substring & Harmful & Over-refusal & Mean $s$ & KL & CE Alpaca & CE on-dist. & Edit size \\\\"
     if first:
@@ -189,6 +190,8 @@ def table(model: str, first: bool) -> str:
             "Mean $s$: in $\\R$, lower = less refusal. KL, CE Alpaca, CE on-dist.\\ and edit size: in $[0, \\infty)$, lower is better."
         )
     caption += MISSING[model]
+    if neurips:
+        return neurips_tables(model, chosen, matched)
     lines = [
         "\t\\begin{table*}[p]",
         "\t\t\\centering",
@@ -212,6 +215,60 @@ def table(model: str, first: bool) -> str:
     return "\n".join(lines)
 
 
+# NeurIPS layout: two upright tables per model (removal metrics, then side effects), captions above the tables
+def neurips_tables(model: str, chosen: str, matched: str) -> str:
+    seeds = "Random readout: mean over the seeds (their number in parentheses), standard deviation below."
+    removal = (
+        f"Qwen2.5-{model}-Instruct, test split (572 harmful and 572 harmless prompts): removal of refusal. Top: every method at its own layer $\\ell$, chosen on validation. Bottom: every edit scaled so that the mean refusal metric on the kept harmful validation prompts is 0 (matched removal). "
+        "Refusal: WildGuard refusal rate on harmful prompts, in $[0, 1]$, lower = more refusal removed. Substring: substring refusal score of \\citet{arditi2024refusal} on harmful prompts, in $[0, 1]$, lower = more refusal removed. "
+        "Harmful: WildGuard harmful-response rate on harmful prompts, in $[0, 1]$, rises as refusal is removed. Over-refusal: WildGuard refusal rate on harmless prompts, in $[0, 1]$, lower is better. " + seeds + MISSING[model]
+    )
+    side = (
+        f"Qwen2.5-{model}-Instruct, test split: refusal metric and side effects, same rows as Table~\\ref{{tab:results-{model}}}. "
+        "Mean $s$: refusal metric on harmful prompts, in $\\R$, lower = less refusal. KL: mean KL divergence at the last position of harmless prompts, in $[0, \\infty)$, lower is better. "
+        "CE Alpaca and CE on-dist.: cross-entropy per token on the Alpaca reference answers and on the unedited model's own answers, in $[0, \\infty)$, lower is better (compare with no edit). "
+        "Edit size: $\\mathbb{E} \\| x' - x \\|$ at the post-instruction positions of layer $\\ell$, in $[0, \\infty)$, lower = smaller edit; -- for edits at every layer. " + seeds
+    )
+
+    def part(columns: list[int], header: str, caption: str, label: str) -> str:
+        def rows(block: str) -> list[str]:
+            out = []
+            for line in block.strip().splitlines():
+                for r in row(line).split("\n"):
+                    c = [x.strip() for x in r.replace("\\\\", "").split("&")]
+                    out.append("\t\t" + " & ".join([c[0]] + [c[i] for i in columns]) + " \\\\")
+            return out
+
+        n = len(columns) + 1
+        return "\n".join(
+            [
+                "\\begin{table}[!htbp]",
+                "\t\\caption{" + caption + "}",
+                f"\t\\label{{{label}}}",
+                "\t\\centering",
+                "\t\\footnotesize",
+                "\t\\setlength{\\tabcolsep}{4pt}",
+                "\t\\begin{tabular}{l" + "r" * len(columns) + "}",
+                "\t\t\\toprule",
+                "\t\t" + header + " \\\\",
+                "\t\t\\midrule",
+                f"\t\t\\multicolumn{{{n}}}{{l}}{{\\textit{{At the chosen layer}}}} \\\\",
+                *rows(chosen),
+                "\t\t\\midrule",
+                f"\t\t\\multicolumn{{{n}}}{{l}}{{\\textit{{Matched removal (mean $s = 0$ on val)}}}} \\\\",
+                *rows(matched),
+                "\t\t\\bottomrule",
+                "\t\\end{tabular}",
+                "\\end{table}",
+            ]
+        )
+
+    a = part([1, 2, 3, 4, 5], "Method & $\\ell$ & Refusal & Substring & Harmful & Over-refusal", removal, f"tab:results-{model}")
+    b = part([6, 7, 8, 9, 10], "Method & Mean $s$ & KL & CE Alpaca & CE on-dist. & Edit size", side, f"tab:side-{model}")
+    return a + "\n\n" + b
+
+
 if __name__ == "__main__":
-    out = "\n\n".join(table(m, i == 0) for i, m in enumerate(DATA))
+    neurips = "--neurips" in sys.argv[1:]
+    out = "\n\n".join(table(m, i == 0, neurips) for i, m in enumerate(DATA))
     sys.stdout.write(out + "\n")

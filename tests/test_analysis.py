@@ -23,7 +23,7 @@ def test_energy_rank():
 
 
 def test_gradient_identity_from_the_paper():
-    # paper.tex: ||G v||^2 = sum_q sigma_q^2 (v_q^T v)^2, and on ker(V_k^T) it is at most sigma_{k+1}^2 ||v||^2
+    # this_used_to_be_paper.tex: ||G v||^2 = sum_q sigma_q^2 (v_q^T v)^2, and on ker(V_k^T) it is at most sigma_{k+1}^2 ||v||^2
     rng = np.random.default_rng(1)
     G = rng.standard_normal((40, 6)) @ np.diag([4.0, 2.0, 1.0, 0.5, 0.2, 0.1])
     _, sigma, Vt = np.linalg.svd(G, full_matrices=False)
