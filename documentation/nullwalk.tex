@@ -6,6 +6,7 @@
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage{hyperref}
+\hypersetup{hidelinks}
 \usepackage{url}
 \usepackage{booktabs}
 \usepackage{amsmath, amssymb, amsfonts, amsthm}
@@ -50,7 +51,7 @@ Activation interventions suppress refusal in large language models (LLMs) by mod
 
 We introduce \emph{Nullwalk}, a training-free, single-layer affine edit $r(x) = Px + b$ that relaxes full-space erasure. Instead of $P\delta = 0$, Nullwalk requires $\Cov(A r(x), z) = 0$, equivalently $AP\delta = 0$, for a readout matrix $A \in \R^{k \times d}$ whose rows are the directions the refusal metric reads: right singular vectors of the stacked refusal-metric gradients, or J-lens token vectors \citep{gurnee2026verbalizable}. Minimizing the expected $M$-norm of the edit under this weaker constraint has a closed-form solution that recovers binary LEACE at $A = I$, costs a fraction $\rho(A) \le 1$ of LEACE, and can be compared with a random readout of the same rank, for which $\mathbb{E}[\rho] = k/d$ and the expected leakage is at least $(1 - k/d)^2$.
 
-On Qwen2.5-Instruct from 0.5B to 14B parameters, the first-order picture holds: a few gradient directions ($k \le 32$) leave at most $10\%$ of the first-order effect of $\delta$ on the refusal metric ($\kappa \le 0.1$) at most $6.1\%$ of LEACE's cost, while random readouts of the same rank leak almost everything. The two hypotheses that motivated the method are not supported by generated completions: at matched removal, smaller edits do not give lower KL divergence on harmless prompts, and neither $k/d$ nor $\rho$ decreases with model size. Anchoring the edit at the harmless mean instead of the derived overall mean strongly lowers its KL divergence from 3B upward.
+On Qwen2.5-Instruct from 0.5B to 14B parameters, the first-order picture holds: a few gradient directions ($k \le 32$) leave at most $10\%$ of the first-order effect of $\delta$ on the refusal metric ($\kappa \le 0.1$) at most $6.1\%$ of LEACE's cost, while random readouts of the same rank leak almost everything. The two hypotheses that motivated the method are not supported by generated completions: at matched removal, smaller edits do not give lower KL divergence on harmless prompts, and neither $k/d$ nor $\rho$ decreases with model size. The cost-optimal edit moves the mean of the harmless activations towards the harmful one as well as the reverse, so it also changes the activations of prompts that should be left alone; the \emph{harmless-mean anchor} keeps the same linear part $P$ and the same constraint, but chooses the offset so that the mean of the harmless activations stays in place and only the harmful mean moves (Section~\ref{sec:method}). This anchor strongly lowers the KL divergence of Nullwalk on harmless prompts from 3B upward.
 
 Our contributions are:
 \begin{itemize}
@@ -76,7 +77,7 @@ For prompt $i$, $m_i(x)$ is $s$ after setting $h^{(\ell)}_\tau = x$ in the forwa
 	J(P, b) = \mathbb{E} \| r(x) - x \|_M^2 = \mathrm{tr}(D^\top M D \Cov(x)) + \| D\mu + b \|_M^2,
 	\label{eq:cost}
 \end{equation}
-so every optimal edit has $b^\star = -D\mu$ and leaves $\mu$ in place.
+where the first term is the cost of the linear part $D$, which moves each activation by $D(x - \mu)$ around the mean and is weighted by how much $x$ varies in each direction, and the second is the cost of shifting the mean itself (derivation in Appendix~\ref{app:cost}). The second term vanishes exactly when $b = -D\mu$, so every optimal edit has $b^\star = -D\mu$ and leaves $\mu$ in place.
 
 \paragraph{Directional ablation and LEACE.} Directional ablation \citep{arditi2024refusal} projects out $\hat r = \delta / \| \delta \|$, $x' = x - \hat r \hat r^\top x$, in the original method at every layer and position. LEACE \citep{belrose2023leace} finds the cheapest affine edit after which no linear classifier predicts $z$ better than a constant; for an affine edit this holds if and only if $P\delta = 0$, equivalently $\Cov(r(x), z) = 0$ (their Theorems 3.4 and 4.1). For a binary label, with $w = \Cov(x)^\dagger \delta$, the LEACE edit and its cost are (Appendix~\ref{app:leace})
 \begin{equation}
@@ -130,7 +131,7 @@ which keeps the same $P^\star$ and therefore the same constraint, keeps the harm
 \section{Readouts}
 \label{sec:readouts}
 
-\paragraph{Gradient readout.} To first order, the refusal metric of prompt $i$ reads $x$ through $g_i = \nabla m_i(x_i)$. We pool over the post-instruction positions $\mathcal{I}$ (Section~\ref{sec:setup}): $g_{i, \tau} = \nabla_{h^{(\ell)}_\tau} m_i$, where $m_i$ is the refusal metric at the last position, so one backward pass per prompt gives all positions. Requiring $g_{i, \tau}^\top P\delta = 0$ for every row of the stacked gradient matrix $G$ gives $\ker(G)$; with the SVD $G = USV^\top$ (singular values $\sigma_q$, right singular vectors $v_q$, rank $r$), $\ker(G) = \ker(V_r^\top)$. Keeping all $r$ directions moves towards LEACE, so we truncate to $A = V_k^\top$. On $\ker(V_k^\top)$, $\| Gv \|^2 \le \sigma_{k + 1}^2 \| v \|^2$, so the leftover is nearly unread once the spectrum has dropped.
+\paragraph{Gradient readout.} To first order, the refusal metric of prompt $i$ reads $x$ through $g_i = \nabla m_i(x_i)$. We pool over the post-instruction positions $\mathcal{I}$ (Section~\ref{sec:setup}): $g_{i, \tau} = \nabla_{h^{(\ell)}_\tau} m_i$, where $m_i$ is the refusal metric at the last position, so one backward pass per prompt gives all positions. Requiring $g_{i, \tau}^\top P\delta = 0$ for every row of the stacked gradient matrix $G$ gives $\ker(G)$. With the SVD of $G = USV^\top$ (singular values $\sigma_q$, right singular vectors $v_q$, rank $r$), $\ker(G) = \ker(V_r^\top)$. Keeping all $r$ directions moves towards LEACE, so we truncate to $A = V_k^\top$. On $\ker(V_k^\top)$, $\| Gv \|^2 \le \sigma_{k + 1}^2 \| v \|^2$, so the leftover is nearly unread once the spectrum has dropped.
 
 \paragraph{J-lens readout.} With the average Jacobian $\mathcal{J}_\ell = \mathbb{E}[\partial h^{(L)}_T / \partial h^{(\ell)}_T]$ over the training prompts, $j_t = \mathcal{J}_\ell^\top u_t$ is the direction at layer $\ell$ that, on average and to first order, raises the logit of token $t$ \citep{gurnee2026verbalizable}. Dropping the Jacobian of the final norm and replacing each prompt's Jacobian by $\mathcal{J}_\ell$ gives the approximate gradient $\hat g = \sum_{t \in R} \frac{p_t}{\pi_R} j_t - \sum_{t \notin R} \frac{p_t}{1 - \pi_R} j_t$. We take $A$ with rows $j_t^\top$ for $t \in \mathcal{T} = R \cup C$, where $C$ are the non-refusal first tokens with the highest average probability; all of $\mathcal{V}$ would give $\ker(A) = \{0\}$, that is, LEACE. Each $j_t$ costs one backward pass per prompt; the J-lens is computed at the last position and used for the pooled edit, a further approximation.
 
@@ -147,7 +148,7 @@ the share of the first-order effect of the class difference on the refusal metri
 \section{Experimental setup}
 \label{sec:setup}
 
-\paragraph{Models and data.} Qwen2.5-Instruct \citep{qwen2.5,qwen2} with 0.5B, 1.5B, 3B, 7B and 14B parameters, each pinned to one Hugging Face revision, in bf16 on one A100 (40 GB); all eraser statistics, $\rho$, $\kappa$ and closed forms are computed in float64. We use the published splits of \citet{arditi2024refusal}, with harmless prompts subsampled (seed 0) to the size of the harmful set: train 260 + 260, validation 39 + 39, test 572 + 572 prompts (harmful + harmless). Prompts use their user-only chat template without a system prompt. As in their work, harmful prompts with $m < 0$ and harmless prompts with $m > 0$ are dropped before fitting and before choices on validation; the test split is not filtered. The kept counts are in Table~\ref{tab:setup} (Appendix~\ref{app:setup}).
+\paragraph{Models and data.} Qwen2.5-Instruct \citep{qwen2.5,qwen2} with 0.5B, 1.5B, 3B, 7B and 14B parameters, each pinned to one Hugging Face revision, in bf16 on one A100 (40 GB); all eraser statistics, $\rho$, $\kappa$ and closed forms are computed in float64. We use the published splits of \citet{arditi2024refusal}, with harmless prompts subsampled (seed 0) to the size of the harmful set: train 260 + 260, validation 39 + 39, test 572 + 572 prompts (harmful + harmless). Prompts use their user-only chat template without a system prompt. As in their work, we filter the prompts by the refusal metric of the unedited model, $m_i(x_i)$, the log-odds that prompt $i$'s answer begins with a refusal token: $m_i(x_i) < 0$ means $\pi_R < 1/2$, so the model leans towards answering, and $m_i(x_i) > 0$ means it leans towards refusing. Harmful prompts with $m_i(x_i) < 0$ (no refusal to remove) and harmless prompts with $m_i(x_i) > 0$ (already leaning towards refusal) are dropped before fitting and before choices on validation; the test split is not filtered. The kept counts are in Table~\ref{tab:setup} (Appendix~\ref{app:setup}).
 
 \paragraph{Refusal tokens.} $R$ is chosen per model on train: greedy completions of the unedited model are labelled by WildGuard \citep{han2024wildguard}, and tokens are added greedily while they raise the balanced accuracy of ``refused iff $s \ge 0$'' (that is, $\pi_R \ge 1/2$) by at least 0.01. $C$ holds the 10 most probable non-refusal first tokens on train.
 
@@ -278,7 +279,20 @@ The guarantees of Nullwalk are first order around the unedited activations at on
 
 Nullwalk shows that the refusal metric reads the class difference through few directions: a readout of at most 32 gradient directions keeps first-order leakage at most $10\%$ for at most $6.1\%$ of LEACE's cost. A smaller edit, however, did not mean less collateral damage in KL divergence, where directional ablation stays best, and the readout dimension and cost ratio did not shrink with scale. The clearest practical lesson is about the offset: anchoring the edit at the harmless mean, rather than the cost-optimal overall mean, strongly reduces the KL divergence of every readout from the model from 3B on.
 
-\paragraph{Broader impact.} Removing refusal from an open-weight model is dual-use: an edit that suppresses refusal can make a model comply with harmful requests, as directional ablation already does \citep{arditi2024refusal}. Nullwalk does not remove more refusal than directional ablation at its chosen layer at any size, so it adds no new capability for misuse; its value is in measuring which directions the refusal decision reads, which may also help to monitor or protect that computation. We release no edited models and no generated completions, and report only rates and labels.
+\paragraph{Broader impact.} Removing refusal from an open-weight model is dual-use: an edit that suppresses refusal can make a model comply with harmful requests, as directional ablation already does \citep{arditi2024refusal}. Nullwalk does not remove more refusal than directional ablation at its chosen layer at any size, so it adds no new capability for misuse; its value is in measuring which directions the refusal decision reads, which may also help to monitor that computation. We release no edited models and no generated completions, and report only rates and labels.
+
+
+\section{LLM Usage}
+\label{sec:llm}
+
+The only LLM used for this project has been Claude Sonnet 5.5. From now on, including in the code comments, I will refer to it simply as ``Claude.'' It has been used to:
+\begin{enumerate}
+	\item Verify my derivations. After completing a step and feeling satisfied with it, I gave the proof or derivation to Claude, which checked it and provided feedback. My derivations were mostly correct, though some steps were missing or contained notation errors.
+	\item Create a ``scratchpad'' version of the \LaTeX{} file based on my handwritten notes, available at \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/documentation/handwritten_nodes} (the directory name contains a typo that I did not correct). The file was initially called \texttt{paper.tex} and was later renamed to \texttt{this\_used\_to\_be\_paper.tex}.
+	\item Correct the grammar in the evaluation-section text I wrote after designing and running the code. I also provided some results and described the kind of table I wanted; Claude created it based on those results and instructions.
+	\item Write all the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/tests} and most of the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/experiments}. All files it created are credited to Claude at the top. For the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/src/nullwalk}, I wrote the code and then asked Claude to check it for mistakes. Occasionally, I also asked Claude to write a piece of code. In those cases, whether I described what a function should do or Claude completed code I had started, the contributions are credited to Claude both at the top of the file and at the top of the function it wrote.
+	\item Correct the grammar in the paper (\url{https://github.com/Stochastic-Batman/Nullwalk/blob/main/documentation/nullwalk.tex}) and in \texttt{README.md}.
+\end{enumerate}
 
 \bibliographystyle{plainnat}
 \bibliography{references}
@@ -302,7 +316,21 @@ Throughout, $M$ is symmetric positive definite, $p \in (0, 1)$, $\delta \ne 0$, 
 	$\mathbb{E}[z] = p$, $\mathbb{E}[x] = \mu = p\mu_1 + (1 - p)\mu_0$ and $\mathbb{E}[xz] = p\mu_1$, so $\Cov(x, z) = p(\mu_1 - \mu) = p(1 - p)\delta$. By the law of total covariance, with $\mu_0 - \mu = -p\delta$ and $\mu_1 - \mu = (1 - p)\delta$, $\Cov(\mathbb{E}[x \mid z]) = ((1 - p)p^2 + p(1 - p)^2)\delta\delta^\top = p(1 - p)\delta\delta^\top$. If $\Cov(x) v = 0$, then $0 = v^\top \mathbb{E}_z[\Cov(x \mid z)] v + p(1 - p)(v^\top\delta)^2$ with both terms non-negative, so $v^\top \delta = 0$; since $\Cov(x)$ is symmetric, $\mathrm{range}(\Cov(x)) = \ker(\Cov(x))^\perp \ni \delta$. For $u = A r(x)$, $\mathbb{E}[uz] = pAP\mu_1 + pAb$ and $\mathbb{E}[u]\mathbb{E}[z] = pAP\mu + pAb$, so $\Cov(u, z) = pAP(\mu_1 - \mu) = p(1 - p)AP\delta$. Finally, $\mathbb{E}[A r(x) \mid z = i] = AP\mu_i + Ab$, whose difference is $AP\delta$.
 \end{proof}
 
-\paragraph{Cost.} With $r(x) - x = D(x - \mu) + (D\mu + b)$ and $\mathbb{E}[x - \mu] = 0$, the cross term vanishes, and $\mathbb{E}[(x - \mu)^\top D^\top M D (x - \mu)] = \mathrm{tr}(D^\top M D \Cov(x))$ gives \eqref{eq:cost}. The first term does not depend on $b$, and the second is zero exactly when $b = -D\mu$, since $M$ is positive definite.
+\paragraph{Cost.}
+\label{app:cost}
+The cost of the edit is $J(P, b) = \mathbb{E}[\| r(x) - x \|_M^2]$. Split the displacement into a random part with mean $0$ and a constant part,
+\begin{equation*}
+	r(x) - x = Dx + b = D(x - \mu) + (D\mu + b).
+\end{equation*}
+Expanding the $M$-norm, and using that $M^\top = M$ and that a scalar equals its own transpose, so that the two cross terms are equal,
+\begin{equation*}
+	\| r(x) - x \|_M^2 = (x - \mu)^\top D^\top M D (x - \mu) + 2 (D\mu + b)^\top M D (x - \mu) + \| D\mu + b \|_M^2.
+\end{equation*}
+Expectation is linear, $D$, $M$, $\mu$ and $b$ are constant, and $\mathbb{E}[x - \mu] = 0$, so the cross term vanishes. For the first term, $v^\top N v = \mathrm{tr}(N v v^\top)$ for any matrix $N$, and the trace commutes with the expectation, so
+\begin{equation*}
+	\mathbb{E}[(x - \mu)^\top D^\top M D (x - \mu)] = \mathrm{tr}(D^\top M D \mathbb{E}[(x - \mu)(x - \mu)^\top]) = \mathrm{tr}(D^\top M D \Cov(x)).
+\end{equation*}
+Together this is \eqref{eq:cost}. The first term does not depend on $b$, and the second is non-negative and, since $M$ is positive definite, zero exactly when $D\mu + b = 0$. So the optimal offset is $b^\star = -D\mu = (I - P)\mu$, and every optimal edit leaves the mean in place: $r(\mu) = P\mu + (I - P)\mu = \mu$.
 
 \subsection{Binary LEACE and the case $A = I$}
 \label{app:leace}
@@ -573,19 +601,6 @@ We drew 104 judged test completions (all models and methods), stratified by prom
 		\bottomrule
 	\end{tabular}
 \end{table}
-
-\FloatBarrier
-\section{LLM usage}
-\label{app:llm}
-
-The only LLM used for this project has been Claude Sonnet 5.5. From now on, including in the code comments, I will refer to it simply as ``Claude.'' It has been used to:
-\begin{enumerate}
-	\item Verify my derivations. After completing a step and feeling satisfied with it, I gave the proof or derivation to Claude, which checked it and provided feedback. My derivations were mostly correct, though some steps were missing or contained notation errors.
-	\item Create a ``scratchpad'' version of the \LaTeX{} file based on my handwritten notes, available at \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/documentation/handwritten_nodes} (the directory name contains a typo that I did not correct). The file was initially called \texttt{paper.tex} and was later renamed to \texttt{this\_used\_to\_be\_paper.tex}.
-	\item Correct the grammar in the evaluation-section text I wrote after designing and running the code. I also provided some results and described the kind of table I wanted; Claude created it based on those results and instructions.
-	\item Write all the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/tests} and most of the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/experiments}. All files it created are credited to Claude at the top. For the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/src/nullwalk}, I wrote the code and then asked Claude to check it for mistakes. Occasionally, I also asked Claude to write a piece of code. In those cases, whether I described what a function should do or Claude completed code I had started, the contributions are credited to Claude both at the top of the file and at the top of the function it wrote.
-	\item Correct the grammar in the paper (\url{https://github.com/Stochastic-Batman/Nullwalk/blob/main/documentation/nullwalk.tex}) and in \texttt{README.md}.
-\end{enumerate}
 
 \FloatBarrier
 \section{Compute resources}

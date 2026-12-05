@@ -230,3 +230,11 @@ data/judge_validation/*
 !data/judge_validation/items.csv
 !data/judge_validation/agreement.txt
 models/
+
+# LaTeX build files
+*.aux
+*.bbl
+*.blg
+*.out
+*.toc
+*.synctex.gz
