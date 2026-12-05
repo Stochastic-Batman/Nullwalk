@@ -575,6 +575,19 @@ We drew 104 judged test completions (all models and methods), stratified by prom
 \end{table}
 
 \FloatBarrier
+\section{LLM usage}
+\label{app:llm}
+
+The only LLM used for this project has been Claude Sonnet 5.5. From now on, including in the code comments, I will refer to it simply as ``Claude.'' It has been used to:
+\begin{enumerate}
+	\item Verify my derivations. After completing a step and feeling satisfied with it, I gave the proof or derivation to Claude, which checked it and provided feedback. My derivations were mostly correct, though some steps were missing or contained notation errors.
+	\item Create a ``scratchpad'' version of the \LaTeX{} file based on my handwritten notes, available at \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/documentation/handwritten_nodes} (the directory name contains a typo that I did not correct). The file was initially called \texttt{paper.tex} and was later renamed to \texttt{this\_used\_to\_be\_paper.tex}.
+	\item Correct the grammar in the evaluation-section text I wrote after designing and running the code. I also provided some results and described the kind of table I wanted; Claude created it based on those results and instructions.
+	\item Write all the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/tests} and most of the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/experiments}. All files it created are credited to Claude at the top. For the files under \url{https://github.com/Stochastic-Batman/Nullwalk/tree/main/src/nullwalk}, I wrote the code and then asked Claude to check it for mistakes. Occasionally, I also asked Claude to write a piece of code. In those cases, whether I described what a function should do or Claude completed code I had started, the contributions are credited to Claude both at the top of the file and at the top of the function it wrote.
+	\item Correct the grammar in the paper (\url{https://github.com/Stochastic-Batman/Nullwalk/blob/main/documentation/nullwalk.tex}) and in \texttt{README.md}.
+\end{enumerate}
+
+\FloatBarrier
 \section{Compute resources}
 \label{app:compute}
 

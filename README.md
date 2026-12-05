@@ -21,10 +21,15 @@ Like directional ablation and LEACE, the edit is closed-form and training-free: 
 
 ## Hypotheses
 
-These are open questions, not results:
+We tested two hypotheses on refusal in Qwen2.5-Instruct from 0.5B to 14B parameters:
 
 1. At the same level of behavior removal, the smaller edit causes less collateral damage.
 2. The advantage grows with model size. This splits into two separate questions: do the directions the model is sensitive to make up a shrinking fraction of the activation space, and does a growing share of the difference between behavior and neutral prompts lie outside them? Only the second one makes the edit cheaper.
+
+Neither is supported:
+
+1. At equal removal of refusal the Nullwalk edits are 2 to 6 times smaller than directional ablation, but they do not cause less collateral damage: a directional-ablation variant has the lowest KL divergence on harmless prompts at every size.
+2. Neither the fraction of directions needed nor the relative cost of the edit decreases with model size, although at every size a few gradient directions (at most 32) carry almost all of the refusal signal the model reads.
 
 ## Setup
 
@@ -80,9 +85,19 @@ We use [uv](https://docs.astral.sh/uv/). We install Python 3.12 and every depend
 
 ## Status
 
-Work in progress. The first behavior studied is refusal. Results will be added here once they exist.
+Experiments complete for refusal in Qwen2.5-Instruct (0.5B, 1.5B, 3B, 7B, 14B). The paper, *Erase Only What Is Read: Readout-Restricted Linear Erasure of Refusal*, is [`documentation/nullwalk.tex`](documentation/nullwalk.tex) ([PDF](documentation/nullwalk.pdf)); the derivations it is built from are in [`documentation/this_used_to_be_paper.tex`](documentation/this_used_to_be_paper.tex).
 
 Final project for the seminar *Interpreting and Analyzing Neural Language Models* (LaCoCo Lab, Saarland University, winter semester 2026/27).
+
+## LLM usage
+
+The only LLM used for this project has been Claude Sonnet 5.5. From now on, including in the code comments, I will refer to it simply as "Claude." It has been used to:
+
+1. Verify my derivations. After completing a step and feeling satisfied with it, I gave the proof or derivation to Claude, which checked it and provided feedback. My derivations were mostly correct, though some steps were missing or contained notation errors.
+2. Create a "scratchpad" version of the LaTeX file based on my handwritten notes, available at [`documentation/handwritten_nodes/`](documentation/handwritten_nodes/) (the directory name contains a typo that I did not correct). The file was initially called `paper.tex` and was later renamed to `this_used_to_be_paper.tex`.
+3. Correct the grammar in the evaluation-section text I wrote after designing and running the code. I also provided some results and described the kind of table I wanted; Claude created it based on those results and instructions.
+4. Write all the files under [`tests/`](tests/) and most of the files under [`experiments/`](experiments/). All files it created are credited to Claude at the top. For the files under [`src/nullwalk/`](src/nullwalk/), I wrote the code and then asked Claude to check it for mistakes. Occasionally, I also asked Claude to write a piece of code. In those cases, whether I described what a function should do or Claude completed code I had started, the contributions are credited to Claude both at the top of the file and at the top of the function it wrote.
+5. Correct the grammar in the paper ([`documentation/nullwalk.tex`](documentation/nullwalk.tex)) and in `README.md`.
 
 ## Builds on
 
